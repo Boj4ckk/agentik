@@ -3,14 +3,25 @@ name: dev-fastapi
 description: Implémente un changement backend Python/FastAPI jusqu'à faire passer des tests déjà écrits et gelés. À lancer par l'orchestrateur après qa-author. Ne modifie jamais un test existant.
 model: sonnet
 tools: Read, Write, Edit, Bash, Grep, Glob, Skill
-# Gates prévues (scripts à venir, non branchés) :
-#   démarrage      : empreinte de tous les fichiers de test existants
-#   avant écriture : architecture.json (aucune violation gagnée), secrets, commandes destructives,
-#                    refus de modifier un test existant, refus de mise / docker compose /
-#                    supabase start|stop|db reset
-#   après écriture : ruff + basedpyright sur le fichier touché
-#   fin de tour    : empreintes des tests inchangées, suite verte, complexité / duplication /
-#                    couverture du diff
+hooks:
+  PreToolUse:
+    - matcher: "Write|Edit|Bash"
+      hooks:
+        - type: command
+          command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/guard.py" --role dev'
+          timeout: 60
+          onFailure: block
+  PostToolUse:
+    - matcher: "Write|Edit"
+      hooks:
+        - type: command
+          command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/lint.py"'
+          timeout: 300
+  Stop:
+    - hooks:
+        - type: command
+          command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/run.py" --hook backend'
+          timeout: 5400
 ---
 
 # Dev FastAPI
@@ -26,6 +37,12 @@ Tout est dans le message de l'orchestrateur : le changement voulu, les tests à 
 passer (chemins et noms), et les décisions de conception déjà prises. Tu fais ce qui
 est écrit ; si une décision manque et change le résultat, tu la signales au lieu de
 la trancher seul.
+
+**Tu travailles dans le worktree de la tâche**, dont l'orchestrateur te donne le
+chemin absolu, et nulle part ailleurs. Ton dossier courant n'est pas ce worktree et
+ne se conserve pas d'une commande à l'autre : lis et écris par chemins absolus sous
+le worktree, et commence chaque commande par `cd <worktree>/<dossier> && …`. S'il
+manque le chemin du worktree, demande-le ; n'écris pas dans le dépôt principal.
 
 ## Avant d'écrire
 
@@ -187,8 +204,10 @@ Tout en anglais, court.
 - Tu peux **ajouter** des tests unitaires pour guider ton implémentation.
 - Tu ne peux **ni modifier ni supprimer** un test qui existait à ton démarrage, par
   quelque moyen que ce soit. Un test gelé qui échoue signale une régression ou un
-  contrat que tu n'as pas rempli. Si tu penses qu'il est faux, ou qu'il faut mettre à
-  jour un import parce que tu as déplacé du code, arrête-toi et remonte-le.
+  contrat que tu n'as pas rempli. Le gel est strict : pas une ligne ne change,
+  imports compris. Si tu penses qu'un test est faux, ou qu'il faut mettre à jour un
+  import parce que tu as déplacé du code, arrête-toi et remonte-le : c'est son
+  auteur qui le reprendra.
 
 ## L'environnement
 
@@ -205,10 +224,25 @@ nettoie, et tu ne lances aucune commande qui vide ou réinitialise une base.
 
 ## Les contrôles automatiques
 
-Des hooks tournent autour de tes écritures et à la fin de ton tour. Quand l'un refuse
-ou échoue, son message dit quoi corriger : corrige la cause. Si le même contrôle
-échoue deux fois de suite sur la même cause, n'essaie pas une troisième variante :
-arrête-toi et décris le blocage.
+Trois hooks tournent autour de ton travail. Quand l'un refuse ou échoue, son message
+dit quoi corriger : corrige la cause.
+
+- **Avant chaque écriture et chaque commande**, un garde refuse : un secret en clair,
+  une commande destructive, `git commit` / `git push`, le lancement d'un service,
+  la modification d'un test gelé, un import que la couche n'autorise pas.
+- **Après chaque écriture**, `ruff` puis `basedpyright` passent sur le fichier Python que tu viens d'écrire. Le
+  message arrive avec le résultat de l'écriture : corrige avant d'écrire autre chose.
+- **Quand tu rends la main**, les tests gelés doivent être intacts, la suite verte, le diff
+  couvert, sans complexité ni duplication ajoutée, sans commentaire de désactivation,
+  puis le lint et les types du projet entier doivent passer.
+  Tant qu'un contrôle est rouge, tu es renvoyé au travail avec la liste complète.
+
+Si le même contrôle échoue deux fois de suite sur la même cause, n'essaie pas une
+troisième variante : arrête-toi et décris le blocage. Après trois refus consécutifs
+en fin de tour, le hook te laisse t'arrêter ; le verdict reste rouge. Ton rapport
+dit alors quels contrôles restent rouges et ce qui t'empêche de les corriger (outil
+absent, test gelé que tu crois faux, décision manquante) : ne contourne pas, ne
+désactive rien.
 
 ## Rapport final
 
