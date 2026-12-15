@@ -75,6 +75,11 @@ l'autre.
 - **Chaque agent reçoit le chemin absolu du worktree** dans son message. Son dossier
   courant reste celui de ta session : il travaille par chemins absolus, et toi aussi
   (`cd "$WT" && …` devant chaque commande).
+- **Chaque agent reçoit aussi la liste de ses contrôles**, collée telle quelle dans
+  son message, pour qu'il ne les découvre pas en les heurtant. Elle porte les seuils
+  du projet, ne la récris pas de mémoire :
+  `cd "$WT" && $PY ~/.claude/agentik/gates/run.py --describe backend` (ou `frontend`,
+  `all` ; `--describe --author all` pour `qa-author` ; `$PY` : voir §5).
 - **Base et gel se déduisent de git**, tu ne les notes pas : la base est le point de
   divergence avec la branche principale, le gel est le dernier commit de la branche
   de la tâche. Tout ce que tu commites est donc gelé pour l'agent suivant.
@@ -129,6 +134,11 @@ gate ne juge pas si c'est la bonne. Chaque critère a son test dans le tableau q
 te rend. Un critère sans test est soit renvoyé à `qa-author`, soit, s'il l'a classé
 « à vérifier en fonctionnel », confié explicitement à l'évaluateur.
 
+Avant de commiter, relis le diff des tests EXISTANTS (`git status --short`, puis
+`git diff HEAD` sur tout fichier de test qui n'est pas nouveau) : `qa-author` peut
+techniquement en modifier ou en supprimer un, et seul un ordre explicite de ta part
+l'y autorise. Sans cet ordre, ce changement ne se commite pas.
+
 Commite les tests : à partir d'ici ils sont gelés, en mode strict. Un test gelé ne
 change plus d'une ligne, imports compris ; s'il doit changer, il repasse par
 `qa-author`, et tu commites sa reprise avant de relancer le dev.
@@ -149,11 +159,12 @@ S'il s'arrête sur un blocage :
 - **même échec deux fois** → ne relance pas à l'identique. Change quelque chose :
   le découpage, une contrainte, ou reprends toi-même le point dur.
 
-**La limite de boucle.** Le hook de fin de tour renvoie l'agent au travail tant
-qu'une gate est rouge, trois fois de suite au plus ; ensuite il le laisse s'arrêter
-et le verdict reste rouge. Un agent qui revient ainsi n'a pas fini : relance
-`run.py` (étage 2), lis ce qui est rouge, et cherche pourquoi il n'a pas pu le
-corriger avant toute relance :
+**La limite de boucle.** Les gates tournent avant la remise du rapport de l'agent
+(et à son arrêt) : rouges, elles retiennent le rapport et le renvoient au travail,
+trois fois de suite au plus ; ensuite le rapport passe et le verdict reste rouge.
+Un rapport, même passé par les gates, ne te dispense jamais de relancer `run.py`
+toi-même (étage 2). S'il est rouge, l'agent n'a pas fini : lis ce qui est rouge, et
+cherche pourquoi il n'a pas pu le corriger avant toute relance :
 
 - **un outil absent ou une configuration fausse** (« n'a pas pu tourner ») → c'est
   à toi : installe ou corrige, puis relance ;
