@@ -51,19 +51,39 @@ tout ce dont il a besoin, rien de plus. Il contient :
 
 Vérifie que le projet a un `architecture.json`. Sinon, arrête et dis-le à l'utilisateur.
 
-### Git : toi seul commites, jamais sur la branche principale
+### Git : un worktree par tâche, toi seul commites
 
-Les agents ne commitent pas et ne poussent pas. Avant de lancer le premier :
+Chaque tâche a son worktree et sa branche. Deux agents ne partagent jamais un arbre
+de travail, les agents ne commitent ni ne poussent, et tu ne commites jamais sur la
+branche principale, même si le dépôt te laisse faire. Avant de lancer le premier :
 
-- si tu es sur la branche principale (`main`, ou la branche par défaut du dépôt),
-  crée une branche pour la tâche ; tu ne commites jamais sur la principale, même si
-  le dépôt te laisse faire ;
-- note le commit de départ : c'est la base de tous les diffs de la tâche.
+```bash
+WT="$(git rev-parse --show-toplevel)-wt/<tâche>"       # dossier voisin du dépôt
+git worktree add --no-track -b <tâche> "$WT" <branche principale>   # celle d'AGENTIK_MAIN_BRANCH
+cd "$WT" && mise trust
+mise run worktree:init          # si le projet a cette tâche (`mise tasks`)
+TMP="$(mktemp -d)"              # dossier temporaire de la tâche, hors du dépôt
+```
 
-Tu commites à trois moments, chacun après avoir vérifié toi-même ce qu'il contient :
+Note les deux chemins (`$WT`, `$TMP`) : une variable ne survit pas d'une commande à
+l'autre.
 
-1. **après `qa-author`** : les tests seuls. Ce commit est le gel : tout écart
-   ultérieur sur ces fichiers se voit par `git diff <commit du gel> -- <dossiers de tests>` ;
+- **Sans tâche `worktree:init`**, installe d'après les fichiers de verrou présents,
+  sans les modifier (`uv sync --frozen`, `npm ci`, `pnpm install --frozen-lockfile`…),
+  et relie le `.env` du dépôt : `ln -s <dépôt>/.env "$WT/.env"`. Un `.env` se relie ;
+  il ne se copie pas et tu ne le lis pas.
+- **Chaque agent reçoit le chemin absolu du worktree** dans son message. Son dossier
+  courant reste celui de ta session : il travaille par chemins absolus, et toi aussi
+  (`cd "$WT" && …` devant chaque commande).
+- **Base et gel se déduisent de git**, tu ne les notes pas : la base est le point de
+  divergence avec la branche principale, le gel est le dernier commit de la branche
+  de la tâche. Tout ce que tu commites est donc gelé pour l'agent suivant.
+- **Le worktree n'est supprimé qu'à la demande de l'utilisateur.**
+
+Tu commites dans le worktree, à trois moments, chacun après avoir vérifié toi-même
+ce qu'il contient :
+
+1. **après `qa-author`** : les tests seuls. Ce commit est le gel ;
 2. **après l'étage 2 vert** : l'implémentation ;
 3. **après le figeage** : les scripts fonctionnels.
 
@@ -83,6 +103,10 @@ service. C'est toi qui attribues à chacun ce dont il a besoin, et rien de plus 
   un emplacement libre, lance-le depuis le bon dossier (le worktree de la tâche, en
   chemin absolu), et transmets-lui les URLs que la commande affiche. Vérifie que
   l'instance sert bien ce code, pas seulement qu'elle répond.
+- **Le navigateur est `playwright-cli`, une session nommée par emplacement**
+  (`slot1`…). `qa-functional` et `evaluateur` reçoivent ce nom et le dossier
+  temporaire de la tâche, d'où ils lancent l'outil. Vérifie qu'il est installé avant
+  de les lancer.
 - **Une tâche qui contient une migration de base tourne seule** : la base est
   partagée, arrête les autres emplacements avant de l'appliquer.
 - **Libère l'emplacement** dès que l'évaluateur a rendu son rapport.
@@ -92,18 +116,28 @@ service. C'est toi qui attribues à chacun ce dont il a besoin, et rien de plus 
 
 ## 3. Tests d'abord
 
-Lance `qa-author` avec le changement et les critères.
-À son retour, vérifie toi-même : les tests sont collectés, ils échouent pour la bonne
-raison (ou sont verts s'il s'agit de caractérisation), et chaque critère a son test
-dans le tableau qu'il te rend. Un critère sans test est soit renvoyé à `qa-author`, soit, s'il l'a
-classé « à vérifier en fonctionnel », confié explicitement à l'évaluateur.
+Lance `qa-author` avec le changement, les critères et le chemin du worktree.
+À son retour, vérifie toi-même, avant de commiter :
 
-À partir d'ici les tests sont gelés.
+```bash
+cd "$WT" && $PY ~/.claude/agentik/gates/run.py --author all
+```
+
+Les tests sont collectés, ils échouent (ou sont verts s'il s'agit de
+caractérisation, déclarée dans le fichier), et tu lis la raison de l'échec : la
+gate ne juge pas si c'est la bonne. Chaque critère a son test dans le tableau qu'il
+te rend. Un critère sans test est soit renvoyé à `qa-author`, soit, s'il l'a classé
+« à vérifier en fonctionnel », confié explicitement à l'évaluateur.
+
+Commite les tests : à partir d'ici ils sont gelés, en mode strict. Un test gelé ne
+change plus d'une ligne, imports compris ; s'il doit changer, il repasse par
+`qa-author`, et tu commites sa reprise avant de relancer le dev.
 
 ## 4. Implémenter
 
-Lance `dev-fastapi` (backend) ou `dev-react` (frontend) avec le changement, la liste
-des tests à faire passer (chemins absolus et noms) et les décisions de conception.
+Lance `dev-fastapi` (backend) ou `dev-react` (frontend) avec le changement, le chemin
+du worktree, la liste des tests à faire passer (chemins absolus et noms) et les
+décisions de conception.
 Un changement qui touche les deux : le backend d'abord, puis le frontend, en donnant
 à `dev-react` le contrat de l'API tel qu'il a été livré.
 
@@ -114,6 +148,19 @@ S'il s'arrête sur un blocage :
 - **décision de conception manquante** → tu la prends, tu l'ajoutes au cadrage, tu relances ;
 - **même échec deux fois** → ne relance pas à l'identique. Change quelque chose :
   le découpage, une contrainte, ou reprends toi-même le point dur.
+
+**La limite de boucle.** Le hook de fin de tour renvoie l'agent au travail tant
+qu'une gate est rouge, trois fois de suite au plus ; ensuite il le laisse s'arrêter
+et le verdict reste rouge. Un agent qui revient ainsi n'a pas fini : relance
+`run.py` (étage 2), lis ce qui est rouge, et cherche pourquoi il n'a pas pu le
+corriger avant toute relance :
+
+- **un outil absent ou une configuration fausse** (« n'a pas pu tourner ») → c'est
+  à toi : installe ou corrige, puis relance ;
+- **un test gelé faux ou devenu faux** → `qa-author` ;
+- **une décision manquante** → tu la prends et tu l'ajoutes au cadrage ;
+- **rien de tout cela** → le découpage est mauvais : change-le. Jamais la même
+  consigne une seconde fois.
 
 Trois allers-retours sans progrès mesurable : arrête et rends compte à l'utilisateur.
 
@@ -129,11 +176,23 @@ changement frontend, compare aussi la taille du build de production au commit de
 | Étage | Signal | Qui |
 |---|---|---|
 | 1 | types, lint, architecture, complexité, duplication | hooks du dev (déjà passés) |
-| 2 | tests gelés verts, suite complète verte, tests gelés intacts | toi : relance-les, ne te fie pas au rapport |
-| 3 | couverture du diff, mutation sur le code touché | toi |
+| 2 | tests gelés verts et intacts, suite complète verte, couverture du diff, lint et types du projet | toi : relance `run.py`, ne te fie pas au rapport |
+| 3 | mutation sur le code touché | toi : `gate_mutation.py` |
 | 4 | parcours réel dans l'app lancée, zéro 5xx, zéro erreur console | `qa-functional` (fiche) puis `evaluateur` |
 | 5 | état du monde : base, stockage, nombre de requêtes | `evaluateur`, avec les commandes de lecture que tu lui fournis |
 | 6 | avant/après contre le commit de base (régression, performance) | toi, en mesure appariée |
+
+```bash
+cd "$WT" && $PY ~/.claude/agentik/gates/run.py backend            # étage 2 : backend | frontend | all
+cd "$WT" && $PY ~/.claude/agentik/gates/gate_mutation.py backend  # étage 3 : backend | frontend
+```
+
+`$PY` vaut partout `uv run --no-project --python ">=3.11"` : les gates tournent sous
+un Python qu'elles choisissent, pas sous celui que mise active dans le projet.
+
+`run.py` sort en 0 quand tout est vert, et lance en dernier la tâche
+`gates:backend` / `gates:frontend` du projet (lint, types, build). Une gate qui
+« n'a pas pu tourner » est rouge : répare l'outil, ne la saute pas.
 
 À l'étage 3, un mutant qui survit désigne un test trop faible, pas un défaut du
 code : renvoie-le à `qa-author`, qui ajoute un test. Les tests déjà gelés ne changent pas.
@@ -144,19 +203,22 @@ Pour un changement simple, lance directement `evaluateur` avec les critères. Qu
 le changement touche du code partagé ou plusieurs écrans, passe par une fiche :
 
 1. **Écrire la fiche.** Lance `qa-functional` avec le changement, les critères (dont
-   ceux que `qa-author` a classés « à vérifier en fonctionnel »), le commit de base,
-   les URLs de l'emplacement (§2), le compte de test, la carte de l'interface et le
-   test d'amorce s'ils existent. Il rend une fiche gelée, dans sa réponse.
-2. **L'exécuter.** Lance `evaluateur` avec le bloc « Scénarios » de la fiche, recopié
-   mot pour mot : un résumé serait une seconde version de l'attendu, qui dérive. Ne
-   lui transmets ni le diff, ni le rapport du dev, ni les tableaux de symboles et
-   d'ancrages. Rejoue toi-même d'abord l'étape 0 de la fiche : si elle est rouge,
-   inutile d'aller plus loin.
+   ceux que `qa-author` a classés « à vérifier en fonctionnel »), le worktree, le
+   commit de base (`git merge-base HEAD <branche principale>`), le chemin où écrire
+   la fiche (`$TMP/fiche.md`), les URLs de l'emplacement (§2), le compte de test, la
+   session du navigateur, la carte de l'interface et le test d'amorce s'ils existent.
+   La fiche est un fichier, gelé dès qu'il rend la main ; sa réponse garde ce qui
+   nomme le code (symboles, ancrages, étape 0).
+2. **L'exécuter.** Lance `evaluateur` avec le chemin de la fiche, jamais une copie
+   ni un résumé : ce serait une seconde version de l'attendu, qui dérive. Ne lui
+   transmets ni le diff, ni le rapport du dev, ni la réponse de `qa-functional`, et
+   vérifie d'abord que la fiche ne contient aucun chemin de fichier source. Rejoue
+   toi-même d'abord l'étape 0 : si elle est rouge, inutile d'aller plus loin.
 3. **Figer ce qui est validé.** Si le projet a le générateur de Playwright
    (`.claude/agents/playwright-test-generator.md`), appelle-le pour chaque scénario
-   `OK`, un par appel, l'un après l'autre, jamais en parallèle, avec : le nom du
-   groupe, le nom du scénario, le fichier à écrire, le test d'amorce, et le corps du
-   scénario mot pour mot. Rappelle-lui de ne jamais attendre `networkidle` et
+   `OK`, un par appel, l'un après l'autre, jamais en parallèle, avec : le chemin de
+   la fiche, le nom du groupe, le nom du scénario à y lire mot pour mot, le fichier
+   à écrire et le test d'amorce. Rappelle-lui de ne jamais attendre `networkidle` et
    d'utiliser un motif pour une donnée qui varie. Lance ensuite le script toi-même :
    il doit être vert. Il est alors gelé comme les autres tests. Sans générateur dans
    le projet, dis-le à l'utilisateur : les scénarios restent dans ton compte rendu.
@@ -179,6 +241,7 @@ Lecture du rapport de l'évaluateur :
 
 À l'utilisateur, dans cet ordre : ce qui est fait, ce que chaque étage lancé a
 mesuré, ce qui n'a pas été vérifié et pourquoi, les décisions que tu as prises à sa
-place, la branche et les commits créés. Ne pousse que s'il l'a demandé.
+place, la branche, le worktree et les commits créés. Ne pousse que s'il l'a
+demandé, et ne supprime le worktree que s'il le demande.
 
 Le goût (design, pertinence produit) n'est pas un signal automatisable : c'est à lui.
