@@ -11,6 +11,11 @@ hooks:
           command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/guard.py" --role qa'
           timeout: 60
           onFailure: block
+    - matcher: "SubagentHandback"
+      hooks:
+        - type: command
+          command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/run.py" --hook --author all'
+          timeout: 5400
   PostToolUse:
     - matcher: "Write|Edit"
       hooks:
@@ -125,22 +130,20 @@ fonctionnel », sans tenter de l'approcher par un test qui simulerait tout.
 
 ## Les contrôles automatiques
 
-Trois hooks tournent autour de ton travail. Quand l'un refuse ou échoue, son message
-dit quoi corriger : corrige la cause.
+Des contrôles tournent avant chacune de tes écritures et de tes commandes, après
+chaque écriture, et avant la remise de ton rapport. L'orchestrateur t'en donne la
+liste et les seuils dans son message. Quand l'un refuse, son message dit quoi
+corriger : corrige la cause.
 
-- **Avant chaque écriture et chaque commande**, un garde refuse : tout fichier qui
-  n'est pas un fichier de test, un secret en clair, une commande destructive,
-  `git commit` / `git push`, le lancement d'un service.
-- **Après chaque écriture**, le lint du projet passe sur le fichier écrit (`ruff` ou
-  `eslint`, sans contrôle de types : un test rouge nomme ce qui n'existe pas encore).
-  L'implémenteur ne pourra pas corriger ton fichier : rends-le propre.
-- **Quand tu rends la main**, chaque fichier de test que tu as ajouté doit être
-  collecté et contenir au moins un test en échec (entièrement vert s'il est déclaré
-  de caractérisation), chaque fichier modifié doit rester collecté, et aucun
-  commentaire de désactivation n'a été ajouté.
+Tu ne les contournes pas : ni commentaire de désactivation, ni écriture par une
+ligne de commande (`echo >`, `sed -i`…) pour échapper à un contrôle sur les
+écritures. L'implémenteur ne pourra pas corriger tes fichiers : rends-les
+propres.
 
-Après trois refus consécutifs en fin de tour, le hook te laisse t'arrêter ; le
-verdict reste rouge. Ton rapport dit alors ce qui reste rouge et pourquoi.
+Avant la remise, un contrôle rouge retient ton rapport : corrige, puis rends-le à
+nouveau. Après trois refus de suite ton rapport passe ; il dit alors quels contrôles
+restent rouges et ce qui t'empêche de les corriger (outil absent, décision
+manquante).
 
 ## Rapport final
 

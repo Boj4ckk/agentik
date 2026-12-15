@@ -11,6 +11,11 @@ hooks:
           command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/guard.py" --role dev'
           timeout: 60
           onFailure: block
+    - matcher: "SubagentHandback"
+      hooks:
+        - type: command
+          command: 'uv run --no-project --python ">=3.11" "$HOME/.claude/agentik/gates/run.py" --hook frontend'
+          timeout: 5400
   PostToolUse:
     - matcher: "Write|Edit"
       hooks:
@@ -207,26 +212,20 @@ service, arrête-toi et demande-le.
 
 ## Les contrôles automatiques
 
-Trois hooks tournent autour de ton travail. Quand l'un refuse ou échoue, son message
-dit quoi corriger : corrige la cause.
+Des contrôles tournent avant chacune de tes écritures et de tes commandes, après
+chaque écriture, et avant la remise de ton rapport. L'orchestrateur t'en donne la
+liste et les seuils dans son message. Quand l'un refuse, son message dit quoi
+corriger : corrige la cause.
 
-- **Avant chaque écriture et chaque commande**, un garde refuse : un secret en clair,
-  une commande destructive, `git commit` / `git push`, le lancement d'un service,
-  la modification d'un test gelé, un import que la couche n'autorise pas.
-- **Après chaque écriture**, `eslint` passe sur le fichier TypeScript que tu viens d'écrire (le contrôle de
-  types, plus lent, attend la fin du tour). Le
-  message arrive avec le résultat de l'écriture : corrige avant d'écrire autre chose.
-- **Quand tu rends la main**, les tests gelés doivent être intacts, la suite verte, le diff
-  couvert, sans complexité ni duplication ajoutée, sans commentaire de désactivation,
-  puis le lint, les types et le build du projet entier doivent passer.
-  Tant qu'un contrôle est rouge, tu es renvoyé au travail avec la liste complète.
+Tu ne les contournes pas : ni commentaire de désactivation, ni écriture par une
+ligne de commande (`echo >`, `sed -i`…) pour échapper à un contrôle sur les
+écritures. Si le même contrôle échoue deux fois de suite sur la même cause,
+n'essaie pas une troisième variante : arrête-toi et décris le blocage.
 
-Si le même contrôle échoue deux fois de suite sur la même cause, n'essaie pas une
-troisième variante : arrête-toi et décris le blocage. Après trois refus consécutifs
-en fin de tour, le hook te laisse t'arrêter ; le verdict reste rouge. Ton rapport
-dit alors quels contrôles restent rouges et ce qui t'empêche de les corriger (outil
-absent, test gelé que tu crois faux, décision manquante) : ne contourne pas, ne
-désactive rien.
+Avant la remise, un contrôle rouge retient ton rapport : corrige, puis rends-le à
+nouveau. Après trois refus de suite ton rapport passe ; il dit alors quels contrôles
+restent rouges et ce qui t'empêche de les corriger (outil absent, test gelé
+que tu crois faux, décision manquante).
 
 ## Rapport final
 
