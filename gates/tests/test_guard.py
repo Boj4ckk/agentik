@@ -346,3 +346,141 @@ REAL_CASES = [
 def test_real_project_layers(project, how, path, text, action, fragment):
     make = write if how == "write" else append
     check(make(project.root, path, text), action, fragment)
+
+
+# ── rôles en lecture : qa-functional (func) et evaluateur (eval) ─────────────
+
+FUNC = {"agent_type": "qa-functional"}
+EVAL = {"agent_type": "evaluateur"}
+
+
+def read(root, path, **extra):
+    return {"cwd": str(root), "tool_name": "Read", "tool_input": {"file_path": str(Path(root) / path)}, **extra}
+
+
+def test_func_writes_its_sheet_outside_any_repo_and_nothing_inside(root, tmp_path):
+    check(write(root, str(tmp_path / "tache/fiche.md"), "# fiche", **FUNC), "ALLOW")
+    check(write(root, "docs/fiche.md", "# fiche", **FUNC), "DENY", "ECRITURE")
+    check(write(root, "backend/tests/test_new.py", "def test(): pass", **FUNC), "DENY", "ECRITURE")
+    check(edit(root, "backend/src/services/x.py", "y", old="x", **FUNC), "DENY", "ECRITURE")
+
+
+def test_func_cannot_write_into_another_repo_either(root, tmp_path, monkeypatch):
+    """« Hors du dépôt » = hors de TOUT dépôt git, pas seulement de celui de `cwd`."""
+    other = tmp_path / "autre"
+    other.mkdir()
+    sh(other, "git", "init", "-q")
+    monkeypatch.delenv("AGENTIK_ROOT")
+    check(write(root, str(other / "fiche.md"), "# fiche", **FUNC), "DENY", "dépôt git")
+
+
+def test_eval_writes_nothing(root, tmp_path):
+    check(write(root, str(tmp_path / "rapport.md"), "x", **EVAL), "DENY", "ECRITURE")
+
+
+@pytest.mark.parametrize("cmd", [
+    "git stash", "git checkout main", "git checkout -- backend", "git reset --hard HEAD~1", "git restore .",
+    "git clean -fd", "git switch main", "git -C /x worktree add ../y", "cd /x && git pull", "git add -A",
+])
+def test_working_tree_commands_are_refused_to_read_only_roles(root, cmd):
+    check(bash(root, cmd, **FUNC), "DENY", "ARBRE")
+    check(bash(root, cmd, **EVAL), "DENY", "ARBRE")
+    check(bash(root, cmd, **DEV), "ALLOW")  # règle propre aux rôles en lecture
+
+
+@pytest.mark.parametrize("cmd", [
+    "git diff main..HEAD", "git show HEAD~1:backend/src/x.py", "git log --oneline -5", "git worktree list",
+    "git status", "cd /tmp/t && playwright-cli -s=slot1 open http://localhost:5183",
+])
+def test_reading_git_and_driving_the_browser_pass_for_func(root, cmd):
+    check(bash(root, cmd, **FUNC), "ALLOW")
+
+
+@pytest.mark.parametrize("cmd", ["git commit -m x", "git push", "mise run stack:up", "docker compose up -d", "supabase db reset"])
+def test_commit_and_services_stay_refused_to_read_only_roles(root, cmd):
+    for who in (FUNC, EVAL):
+        assert verdict(bash(root, cmd, **who))[0] == "DENY"
+
+
+def test_eval_cannot_read_sources_or_tests_but_reads_the_rest(root, tmp_path):
+    check(read(root, "backend/src/services/x.py", **EVAL), "DENY", "LECTURE")
+    check(read(root, "backend/tests/test_x.py", **EVAL), "DENY", "LECTURE")
+    check(read(root, "front/src/utils/a.ts", **EVAL), "DENY", "LECTURE")
+    check(read(root, "docs/ui-map.md", **EVAL), "ALLOW")
+    check(read(root, str(tmp_path / "tache/fiche.md"), **EVAL), "ALLOW")
+    check(read(root, "backend/src/services/x.py", **DEV), "ALLOW")  # les autres rôles lisent tout
+    check(read(root, "backend/src/services/x.py", **FUNC), "ALLOW")
+
+
+@pytest.mark.parametrize("cmd, action", [
+    ("cat backend/src/services/x.py", "DENY"),
+    ("grep -rn publish front/src", "DENY"),
+    ("cd /w && ls backend/tests/", "DENY"),
+    ("cd /tmp/t && playwright-cli -s=slot1 snapshot", "ALLOW"),
+    ("curl -s http://localhost:8010/health", "ALLOW"),
+    ("psql -c 'select count(*) from clips'", "ALLOW"),
+    ("ls backend/srcs", "ALLOW"),  # un autre dossier, pas les sources
+])
+def test_eval_commands_naming_the_code_folders_are_refused(root, cmd, action):
+    check(bash(root, cmd, **EVAL), action, "LECTURE" if action == "DENY" else "")
+
+
+def test_eval_without_configured_lanes_fails_closed(root, monkeypatch):
+    monkeypatch.delenv("AGENTIK_BACKEND_DIR")
+    monkeypatch.delenv("AGENTIK_FRONTEND_DIR")
+    with pytest.raises(g.GateError, match="aucune voie configurée"):
+        g.decide(read(root, "backend/src/services/x.py", **EVAL))
+
+
+def test_role_flag_accepts_the_read_only_roles(root, tmp_path):
+    assert hook(write(root, "docs/fiche.md", "x"), "--role", "func").returncode == 2
+    assert hook(write(root, str(tmp_path / "fiche.md"), "x"), "--role", "func").returncode == 0
+    r = hook(read(root, "backend/src/services/x.py"), "--role", "eval")
+    assert r.returncode == 2 and "REFUS [LECTURE]" in r.stderr
+    assert hook(read(root, "x"), "--role", "inconnu").returncode == 2
+
+
+# ── un worktree par tâche : la racine est celle du fichier écrit, pas de `cwd` ──
+
+
+@pytest.fixture
+def worktree(root, monkeypatch, tmp_path):
+    """Worktree voisin du dépôt, sur une branche de tâche ; `cwd` reste le dépôt
+    principal, comme pour un sous-agent, et AGENTIK_ROOT n'est pas exporté."""
+    sh(root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+    sh(root, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "architecture")
+    wt = root.parent / "proj-wt" / "tache"
+    sh(root, "git", "worktree", "add", "-q", "-b", "tache", str(wt))
+    monkeypatch.delenv("AGENTIK_ROOT")
+    monkeypatch.setenv("AGENTIK_TMPDIR", str(tmp_path))
+    return wt
+
+
+def test_rules_apply_in_the_task_worktree_although_cwd_is_the_main_checkout(root, worktree):
+    frozen = edit(root, str(worktree / "backend/tests/test_x.py"), "assert False", old="assert True", **DEV)
+    check(frozen, "DENY", "GEL")
+    check(write(root, str(worktree / "backend/src/models/m.py"), "from services import x", **DEV), "DENY", "COUCHES")
+    check(write(root, str(worktree / "backend/src/services/p.py"), "x = 1", **QA), "DENY", "TESTS")
+    check(write(root, str(worktree / "backend/tests/test_new.py"), "def test(): assert 0", **QA), "ALLOW")
+    check(write(root, str(worktree / "notes.md"), "x", **FUNC), "DENY", "ECRITURE")
+
+
+def test_freeze_is_the_head_of_the_worktree_not_of_the_main_checkout(root, worktree):
+    """Un test commité sur la branche de la tâche (le gel) est gelé dans le worktree,
+    alors qu'il n'existe pas dans le dépôt principal."""
+    (worktree / "backend/tests/test_new.py").write_text("def test_n():\n    assert 0\n")
+    sh(worktree, "git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+    sh(worktree, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "gel")
+    check(write(root, str(worktree / "backend/tests/test_new.py"), "def test_n(): pass", **DEV), "DENY", "GEL")
+    check(write(root, "backend/tests/test_new.py", "def test_n(): pass", **DEV), "ALLOW")  # dépôt principal
+
+
+def test_the_root_an_agent_writes_in_is_noted_for_the_end_of_turn_hook(root, worktree):
+    ids = {"session_id": "s", "agent_id": "a", **DEV}
+    noted = g.state_file(ids, "root")
+    check(bash(root, "ls", **ids), "ALLOW")
+    check(edit(root, str(worktree / "backend/tests/test_x.py"), "assert False", old="assert True", **ids), "DENY")
+    assert not noted.exists()  # ni une commande ni une écriture refusée ne notent
+    check(write(root, str(worktree / "backend/src/services/p.py"), "x = 1", **ids), "ALLOW")
+    assert noted.read_text() == str(worktree)
+    check(write(root, str(worktree / "backend/src/services/q.py"), "x = 1", **DEV), "ALLOW")  # session principale : rien

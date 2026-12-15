@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""guard.py — garde AVANT écriture : hook `PreToolUse` de Claude Code.
+"""guard.py — garde AVANT l'action : hook `PreToolUse` de Claude Code.
 
 Protocole (https://code.claude.com/docs/en/hooks.md, vérifié le 2026-12-15) :
-  entrée  : JSON sur stdin — `cwd`, `tool_name` (`Write` | `Edit` | `Bash`),
-            `tool_input` (`file_path` absolu + `content`, ou `old_string` /
-            `new_string` / `replace_all`, ou `command`), et `agent_type` quand le
-            hook tourne dans un sous-agent ;
+  entrée  : JSON sur stdin — `cwd`, `tool_name` (`Write` | `Edit` | `Read` |
+            `Bash`), `tool_input` (`file_path` absolu + `content`, ou
+            `old_string` / `new_string` / `replace_all`, ou `command`), et
+            `agent_id` / `agent_type` quand le hook tourne dans un sous-agent ;
   sortie  : code 0 = laisse passer ; code 2 + raison sur stderr = bloque, et la
             raison est montrée à l'agent.
   Un hook qui PLANTE (tout autre code) ne bloque pas : toute erreur interne est
   donc convertie en code 2. Le garde ne laisse jamais passer faute d'avoir pu juger.
+  (Un script INTROUVABLE ne peut pas se défendre lui-même : c'est `onFailure:
+  block` dans la déclaration du hook qui ferme ce cas.)
+
+Racine du projet : celle du dépôt git qui CONTIENT le fichier écrit, pas celle
+de `cwd`. Un sous-agent garde le dossier de la session alors qu'il travaille
+dans le worktree de la tâche, par chemins absolus : juger d'après `cwd`
+rendrait le garde aveugle dans le worktree. La racine où un agent écrit est
+notée pour le hook de fin de tour (run.py --hook), qui ne reçoit que `cwd`.
 
 Issu de `guardrails_eval.py` de HiLite. Règles :
 
@@ -17,17 +25,29 @@ Issu de `guardrails_eval.py` de HiLite. Règles :
   DESTRUCT   tous         pas de commande irréversible (`rm -rf`, force-push, DROP…)
   GIT        sous-agents  pas de `git commit` / `git push` (l'orchestrateur seul)
   SERVICE    sous-agents  pas de `mise`, `docker compose`, `supabase start|stop|db reset`
+  ARBRE      func, eval   pas de commande git qui déplace l'arbre de travail
+                          (`stash`, `checkout`, `reset`, `restore`, `clean`…)
   GEL        rôle dev     un fichier de test qui existe au commit du gel n'est
                           ni réécrit ni édité (en créer un nouveau est permis)
   TESTS      rôle qa      n'écrit que des fichiers de test
+  ECRITURE   rôle func    n'écrit que HORS de tout dépôt git (sa fiche)
+             rôle eval    n'écrit aucun fichier
+  LECTURE    rôle eval    ne lit ni les sources ni les tests (outil Read) ; une
+                          commande qui nomme ces dossiers est refusée aussi
   COUCHES    tous         une écriture ne crée ni couche non déclarée ni import
                           interdit que le fichier n'avait pas (cf. layers.py)
 
 Abandonné de l'original : les règles STATE et SCOPE, les fenêtres d'étape de
 FROZEN, l'outil `apply_patch` et le format d'événement d'opencode.
 
-Rôle : `--role dev|qa`, sinon déduit de `agent_type` (AGENTIK_ROLES, défaut
-ci-dessous). Sans rôle, seules les règles « tous » et « sous-agents » s'appliquent.
+Rôle : `--role dev|qa|func|eval`, sinon déduit de `agent_type` (AGENTIK_ROLES,
+défaut ci-dessous). Sans rôle, seules les règles « tous » et « sous-agents »
+s'appliquent.
+
+Ce que le garde ne ferme PAS : Bash. Une commande peut écrire (`echo > f`,
+`sed -i`) ou lire (`cat`) n'importe où ; les règles ECRITURE et LECTURE jugent
+les outils Write / Edit / Read, et LECTURE ne reconnaît dans une commande que
+le NOM des dossiers de sources et de tests. C'est un garde-fou, pas un bac à sable.
 
 Essai à la main :
   echo '{"cwd":"'$PWD'","tool_name":"Bash","tool_input":{"command":"git push"},"agent_type":"dev-react"}' \\
@@ -43,9 +63,16 @@ from pathlib import Path
 
 import layers
 from common import resolve_freeze, run
-from config import Config, GateError, load
+from config import Config, GateError, git_root, load, nearest_dir, state_file
 
-DEFAULT_ROLES = {"dev-fastapi": "dev", "dev-react": "dev", "qa-author": "qa"}
+ROLES = ("dev", "qa", "func", "eval")
+DEFAULT_ROLES = {
+    "dev-fastapi": "dev",
+    "dev-react": "dev",
+    "qa-author": "qa",
+    "qa-functional": "func",
+    "evaluateur": "eval",
+}
 
 
 class Event:
@@ -60,9 +87,24 @@ class Event:
         self._cfg: Config | None = None
 
     @property
+    def file(self) -> Path | None:
+        """Chemin absolu du fichier visé par Write / Edit / Read."""
+        if self.tool not in ("Write", "Edit", "Read") or not self.input.get("file_path"):
+            return None
+        p = Path(self.input["file_path"])
+        return (p if p.is_absolute() else Path(self.cwd) / p).resolve()
+
+    @property
+    def repo(self) -> Path | None:
+        """Racine du dépôt git qui contient le fichier visé ; None hors de tout dépôt."""
+        if "repo" not in self.__dict__:
+            self.__dict__["repo"] = git_root(nearest_dir(self.file)) if self.file else None
+        return self.__dict__["repo"]
+
+    @property
     def cfg(self) -> Config:
         if self._cfg is None:
-            self._cfg = load(self.cwd)
+            self._cfg = load(self.repo or self.cwd)
         return self._cfg
 
     @property
@@ -82,14 +124,20 @@ class Event:
     @property
     def path(self) -> str | None:
         """Chemin écrit, relatif à la racine du projet ; absolu s'il est en dehors."""
-        if self.tool not in ("Write", "Edit") or not self.input.get("file_path"):
+        return self._rel() if self.tool in ("Write", "Edit") else None
+
+    @property
+    def read_path(self) -> str | None:
+        """Chemin lu (outil Read), même convention que `path`."""
+        return self._rel() if self.tool == "Read" else None
+
+    def _rel(self) -> str | None:
+        if not self.file:
             return None
-        p = Path(self.input["file_path"])
-        p = p if p.is_absolute() else Path(self.cwd) / p
         try:
-            return p.resolve().relative_to(self.cfg.root).as_posix()
+            return self.file.relative_to(self.cfg.root).as_posix()
         except ValueError:
-            return p.as_posix()
+            return self.file.as_posix()
 
     @property
     def written(self) -> str:
@@ -209,6 +257,25 @@ def r_service(ev: Event) -> str | None:
     return None
 
 
+# Ce qui déplace l'arbre de travail ou l'index. `git worktree list` reste permis.
+TREE_RE = re.compile(
+    _START + r"git\b(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
+    r"(stash|checkout|switch|reset|restore|clean|merge|rebase|pull|cherry-pick|revert|"
+    r"apply|am|add|rm|mv|worktree\s+(?:add|remove|move|prune))\b"
+)
+
+
+def r_tree(ev: Event) -> str | None:
+    m = TREE_RE.search(ev.command) if ev.role in ("func", "eval") else None
+    if m:
+        return (
+            f"`git {' '.join(m.group(1).split())}` interdit à ce rôle : tu lis l'arbre "
+            "de travail, tu ne le déplaces pas. Pour comparer à un autre commit : "
+            "`git diff`, `git show <commit>:<fichier>`."
+        )
+    return None
+
+
 def r_frozen(ev: Event) -> str | None:
     if ev.role != "dev" or not ev.path or not ev.cfg.is_test(ev.path):
         return None
@@ -229,6 +296,46 @@ def r_tests_only(ev: Event) -> str | None:
     if os.path.isabs(ev.path) or ev.cfg.is_test(ev.path):
         return None  # hors du projet (brouillon), ou fichier de test
     return f"{ev.path} n'est pas un fichier de test : ce rôle n'écrit que des tests."
+
+
+def r_write(ev: Event) -> str | None:
+    if not ev.path or ev.role not in ("func", "eval"):
+        return None
+    if ev.role == "eval":
+        return "ce rôle n'écrit aucun fichier : ton rapport est ta réponse."
+    if ev.repo or not os.path.isabs(ev.path):
+        return (
+            f"{ev.file} est dans un dépôt git : ce rôle n'écrit que sa fiche, au "
+            "chemin hors dépôt fourni par l'orchestrateur."
+        )
+    return None
+
+
+def _code_dirs(cfg: Config) -> list[str]:
+    """Dossiers de sources et de tests, relatifs à la racine : les sources de chaque
+    voie, et la partie littérale de chaque motif de test (`backend/tests/**` →
+    `backend/tests`)."""
+    if not cfg.lanes:
+        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+    dirs = set()
+    for lane in cfg.lanes.values():
+        dirs.add(lane.src_root)
+        dirs.update(re.split(r"[*?]", p)[0].rstrip("/") for p in lane.tests)
+    return sorted(d for d in dirs if d)
+
+
+def r_read(ev: Event) -> str | None:
+    if ev.role != "eval":
+        return None
+    why = "tu juges l'application, pas le code : lire le code, c'est se laisser convaincre."
+    if ev.read_path and not os.path.isabs(ev.read_path):
+        if any(ev.read_path == d or ev.read_path.startswith(d + "/") for d in _code_dirs(ev.cfg)):
+            return f"{ev.read_path} est du code source ou un test — {why}"
+    if ev.command:
+        for d in _code_dirs(ev.cfg):
+            if re.search(rf"(?<![\w.-]){re.escape(d)}(?![\w-])", ev.command):
+                return f"la commande nomme `{d}` (sources ou tests) — {why}"
+    return None
 
 
 def r_layers(ev: Event) -> str | None:
@@ -255,8 +362,11 @@ RULES = {
     "DESTRUCT": r_destructive,
     "GIT": r_git,
     "SERVICE": r_service,
+    "ARBRE": r_tree,
     "GEL": r_frozen,
     "TESTS": r_tests_only,
+    "ECRITURE": r_write,
+    "LECTURE": r_read,
     "COUCHES": r_layers,
 }
 
@@ -264,21 +374,24 @@ RULES = {
 def decide(ev: dict, role: str | None = None) -> tuple[str, str] | None:
     """(règle, raison) du premier refus, ou None si l'action passe."""
     event = Event(ev, role)
-    if event.tool not in ("Write", "Edit", "Bash"):
+    if event.tool not in ("Write", "Edit", "Read", "Bash"):
         return None
     for name, rule in RULES.items():
         reason = rule(event)
         if reason:
             return name, reason
+    if event.path and event.repo and ev.get("agent_id"):
+        # pour run.py --hook : c'est dans CE dépôt que l'agent travaille
+        state_file(ev, "root").write_text(str(event.cfg.root))
     return None
 
 
 def main(argv: list[str]) -> int:
     role = None
-    if len(argv) == 3 and argv[1] == "--role" and argv[2] in ("dev", "qa"):
+    if len(argv) == 3 and argv[1] == "--role" and argv[2] in ROLES:
         role = argv[2]
     elif len(argv) > 1:
-        print("usage : guard.py [--role dev|qa] < événement PreToolUse (JSON)", file=sys.stderr)
+        print(f"usage : guard.py [--role {'|'.join(ROLES)}] < événement PreToolUse (JSON)", file=sys.stderr)
         return 2
     try:
         ev = json.loads(sys.stdin.read())
