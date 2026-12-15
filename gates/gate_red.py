@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     cfg = load()
     if not cfg.lanes:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     freeze = resolve_freeze(cfg, args.freeze)
 
     ok, ko = [], []

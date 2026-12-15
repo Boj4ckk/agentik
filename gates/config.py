@@ -1,65 +1,70 @@
 """config.py — UNIQUE point de lecture de la configuration des gates.
 
-Aucune gate ne lit `os.environ` : toutes passent par `load()`. Deux sources,
-dans cet ordre de priorité :
+Aucune gate ne lit `os.environ` ni un fichier de configuration : toutes passent
+par `load()`. Deux sources, dans cet ordre de priorité :
 
-  1. les variables d'environnement préfixées `AGENTIK_` ;
-  2. pour toute variable absente de l'environnement, la section `[env]` du
-     `mise.toml` à la racine du projet, lue avec `tomllib`, SANS lancer mise.
-     Un hook de Claude Code hérite de l'environnement de la session, où mise
-     n'a pas forcément exporté ces variables. Seules les valeurs littérales
-     sont lues : un gabarit (`{{ … }}`) n'est pas évaluable sans mise et lève
-     `GateError` — exporte alors la variable dans l'environnement.
+  1. les variables d'environnement préfixées `AGENTIK_` : surcharge PONCTUELLE
+     (un essai, les tests des gates), jamais la configuration d'un projet ;
+  2. le fichier `agentik.toml` à la racine du projet, lu avec `tomllib` : la
+     configuration du projet, en valeurs structurées (tables, listes, nombres).
 
-Si la source change, seul `_source()` est à réécrire.
+Le fichier est validé en entier : une clé inconnue ou d'un mauvais type lève
+`GateError` en la nommant — une faute de frappe ne retombe pas en silence sur
+la valeur par défaut. Les gates ne lisent plus la section `[env]` de `mise.toml`
+(elle injectait ces valeurs dans toutes les commandes lancées par mise) : un
+`mise.toml` qui porte encore des `AGENTIK_*` sans `agentik.toml` à côté est une
+erreur qui demande de migrer, pas une configuration vide.
 
-Valeurs fournies par le projet
-  AGENTIK_BACKEND_DIR      dossier du backend, relatif à la racine (ex. `backend`)
-  AGENTIK_BACKEND_SRC      dossier des sources, relatif au backend (défaut `src`)
-  AGENTIK_BACKEND_TESTS    motifs des fichiers de test, relatifs à la racine,
-                           séparés par des virgules (ex. `backend/tests/**`)
-  AGENTIK_FRONTEND_DIR     dossier du frontend (ex. `frontend-react`)
-  AGENTIK_FRONTEND_SRC     dossier des sources, relatif au frontend (défaut `src`)
-  AGENTIK_FRONTEND_TESTS   motifs des fichiers de test (ex.
-                           `frontend/src/**/*.test.*,frontend/src/test/**`)
-  AGENTIK_MAIN_BRANCH      branche principale ; sert de base quand aucun commit
-                           de base n'est donné (merge-base avec HEAD)
-  AGENTIK_ARCHITECTURE     chemin de architecture.json (défaut : racine, puis
-                           `architecture/`)
-  AGENTIK_CSS_TOKEN_FILES  fichiers CSS qui DÉFINISSENT les variables (exemptés
-                           du mode diff), séparés par des virgules
-  AGENTIK_CSS_PREFIXES     préfixes de nommage, `famille=préfixe` séparés par des
-                           virgules ; familles : space, z, radius, size, color,
-                           transition (ex. `space=--space-,z=--z-`)
+Si la source change, seul `_source()` est à réécrire : le reste du code ne voit
+que des valeurs brutes nommées comme les variables, sans préfixe.
 
-Par invocation (facultatif, l'argument de la commande l'emporte)
+Clés d'`agentik.toml` (table.clé, type) → variable de surcharge
+  main_branch            chaîne   AGENTIK_MAIN_BRANCH   branche principale ; sert de
+                                  base quand aucun commit de base n'est donné
+  architecture           chaîne   AGENTIK_ARCHITECTURE  chemin d'architecture.json
+                                  (défaut : racine, puis `architecture/`)
+  max_blocks             entier   AGENTIK_MAX_BLOCKS    refus consécutifs (défaut 3)
+  test_timeout           nombre   AGENTIK_TEST_TIMEOUT  s, défaut 1800
+  [roles] <agent>        chaîne   AGENTIK_ROLES (`agent=rôle,…`) ; rôles : dev, qa,
+                                  func, eval
+  [backend] / [frontend]
+    dir                  chaîne   AGENTIK_<VOIE>_DIR    dossier de la voie, relatif à
+                                  la racine — sa présence active la voie
+    src                  chaîne   AGENTIK_<VOIE>_SRC    sources, relatif à `dir`
+                                  (défaut `src`)
+    tests                liste    AGENTIK_<VOIE>_TESTS  motifs glob des fichiers de
+                                  test, relatifs à la racine
+  [css]
+    token_files          liste    AGENTIK_CSS_TOKEN_FILES  fichiers qui DÉFINISSENT
+                                  les variables CSS (exemptés du mode diff)
+    prefixes             table    AGENTIK_CSS_PREFIXES (`famille=préfixe,…`) ;
+                                  familles : space, z, radius, size, color, transition
+  [secrets]
+    allow                liste    AGENTIK_SECRET_ALLOW          littéraux autorisés
+    allow_jwt_issuers    liste    AGENTIK_SECRET_ALLOW_JWT_ISS  émetteurs (`iss`)
+  [thresholds]           nombres  complexity → AGENTIK_SEUIL_COMPLEXITE (10),
+                                  crap → _CRAP (30), coverage → _COUVERTURE (70),
+                                  duplication → _DUPLICATION (0), mutation → _MUTATION (50)
+  [mutation]
+    tests                chaîne   AGENTIK_MUTATION_TESTS      (voir gate_mutation.py)
+    also_copy            liste    AGENTIK_MUTATION_ALSO_COPY
+    timeout              nombre   AGENTIK_MUTATION_TIMEOUT   s, défaut 1800
+  [commands]             chaînes  <nom> → AGENTIK_<NOM>_CMD ; noms : radon, jscpd,
+                                  mutmut, stryker, backend_test, frontend_test,
+                                  backend_testfile, frontend_testfile, ruff,
+                                  basedpyright, eslint (défauts : TOOLS)
+
+Dans l'environnement, une liste s'écrit séparée par des virgules et une table
+`clé=valeur,…` : un élément de liste du fichier ne contient donc pas de virgule.
+
+Par invocation, dans l'environnement SEULEMENT (l'argument de la commande l'emporte)
   AGENTIK_ROOT             racine du projet (défaut : racine git du dossier courant).
-                           Lue dans l'environnement seulement. Ne l'exporte pas
-                           dans la session Claude Code : elle détournerait tous
-                           les hooks vers ce dossier, worktrees compris.
+                           Ne l'exporte pas dans la session Claude Code : elle
+                           détournerait tous les hooks vers ce dossier, worktrees compris.
   AGENTIK_BASE             commit de base
   AGENTIK_FREEZE           commit du gel des tests (défaut : HEAD)
-  AGENTIK_ROLES            `agent=rôle,…` pour le garde (rôles : dev, qa, func, eval)
-
-Seuils (défauts ici)
-  AGENTIK_SEUIL_COMPLEXITE 10   AGENTIK_SEUIL_CRAP 30   AGENTIK_SEUIL_COUVERTURE 70
-  AGENTIK_SEUIL_DUPLICATION 0   AGENTIK_SEUIL_MUTATION 50
-
-Outils (défauts ici, versions fixées)
-  AGENTIK_RADON_CMD, AGENTIK_JSCPD_CMD, AGENTIK_MUTMUT_CMD, AGENTIK_STRYKER_CMD,
-  AGENTIK_BACKEND_TEST_CMD, AGENTIK_FRONTEND_TEST_CMD (voir TOOLS),
-  AGENTIK_RUFF_CMD, AGENTIK_BASEDPYRIGHT_CMD, AGENTIK_ESLINT_CMD (contrôle après
-  écriture, lint.py), AGENTIK_BACKEND_TESTFILE_CMD, AGENTIK_FRONTEND_TESTFILE_CMD
-  (un fichier de test à la fois, gate_red.py),
-  AGENTIK_TEST_TIMEOUT (s, défaut 1800), AGENTIK_MUTATION_TIMEOUT (s, défaut 1800),
-  AGENTIK_MUTATION_TESTS, AGENTIK_MUTATION_ALSO_COPY (voir gate_mutation.py),
-  AGENTIK_MAX_BLOCKS (refus consécutifs du hook de fin de tour, défaut 3),
-  AGENTIK_TMPDIR (parent des dossiers temporaires ; pour l'état des hooks —
-  compteur de refus, racine d'un agent — seule la valeur de l'environnement compte)
-
-Exceptions du détecteur de secrets (vides par défaut)
-  AGENTIK_SECRET_ALLOW          littéraux autorisés, séparés par des virgules
-  AGENTIK_SECRET_ALLOW_JWT_ISS  émetteurs (`iss`) de JWT autorisés
+  AGENTIK_TMPDIR           parent des dossiers temporaires et de l'état des hooks
+                           (compteur de refus, racine d'un agent, mémoire du vert)
 
 Bibliothèque standard seule. Python ≥ 3.11 (`tomllib`) ; la suite de tests tourne
 sous 3.11, 3.12 et le python3 du poste. Les hooks appellent les scripts par
@@ -77,6 +82,7 @@ if sys.version_info < (3, 11):  # avant l'import de tomllib, pour un message lis
     )
     sys.exit(2)
 
+import difflib
 import hashlib
 import os
 import re
@@ -145,42 +151,152 @@ def _env() -> dict[str, str]:
     }
 
 
-def _mise_env(root: Path, known: dict[str, str]) -> dict[str, str]:
-    """Les `AGENTIK_*` littérales de la section `[env]` de `<root>/mise.toml`,
-    sauf celles que l'environnement fournit déjà (`known`) : elles ne sont pas lues."""
-    path = root / "mise.toml"
+# agentik.toml : table → clé → (variable sans préfixe, type). La table "" porte les
+# clés du premier niveau. Types : str, int, num, list (de chaînes), map (table de
+# chaînes, rendue `clé=valeur,…`).
+_LANE = {"dir": "str", "src": "str", "tests": "list"}
+FILE = "agentik.toml"
+FILE_KEYS: dict[str, dict[str, tuple[str, str]]] = {
+    "": {
+        "main_branch": ("MAIN_BRANCH", "str"),
+        "architecture": ("ARCHITECTURE", "str"),
+        "max_blocks": ("MAX_BLOCKS", "int"),
+        "test_timeout": ("TEST_TIMEOUT", "num"),
+        "roles": ("ROLES", "map"),
+    },
+    "backend": {k: (f"BACKEND_{k.upper()}", t) for k, t in _LANE.items()},
+    "frontend": {k: (f"FRONTEND_{k.upper()}", t) for k, t in _LANE.items()},
+    "css": {"token_files": ("CSS_TOKEN_FILES", "list"), "prefixes": ("CSS_PREFIXES", "map")},
+    "secrets": {
+        "allow": ("SECRET_ALLOW", "list"),
+        "allow_jwt_issuers": ("SECRET_ALLOW_JWT_ISS", "list"),
+    },
+    "thresholds": {
+        "complexity": ("SEUIL_COMPLEXITE", "num"),
+        "crap": ("SEUIL_CRAP", "num"),
+        "coverage": ("SEUIL_COUVERTURE", "num"),
+        "duplication": ("SEUIL_DUPLICATION", "num"),
+        "mutation": ("SEUIL_MUTATION", "num"),
+    },
+    "mutation": {
+        "tests": ("MUTATION_TESTS", "str"),
+        "also_copy": ("MUTATION_ALSO_COPY", "list"),
+        "timeout": ("MUTATION_TIMEOUT", "num"),
+    },
+    "commands": {name: (f"{name.upper()}_CMD", "str") for name in (*TOOLS, "jscpd")},
+}
+_TYPES = {"str": "une chaîne", "int": "un entier", "num": "un nombre",
+          "list": "une liste de chaînes", "map": "une table de chaînes"}
+
+
+def key_of(var: str) -> str | None:
+    """`table.clé` d'agentik.toml pour une variable (sans préfixe), None si elle
+    ne se lit que dans l'environnement."""
+    for table, keys in FILE_KEYS.items():
+        for key, (name, _) in keys.items():
+            if name == var:
+                return f"{table}.{key}" if table else key
+    return None
+
+
+def where(var: str) -> str:
+    """Où régler `var`, pour un message : la clé du fichier, puis la surcharge."""
+    key = key_of(var)
+    return f"`{key}` dans {FILE} (ou {PREFIX}{var})" if key else f"{PREFIX}{var}"
+
+
+def _is_str(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _convert(value: object, kind: str) -> str | None:
+    """La valeur brute (chaîne) d'une valeur TOML ; None si son type n'est pas `kind`."""
+    if kind == "str":
+        return value if _is_str(value) else None
+    if kind in ("int", "num"):
+        ok = (int,) if kind == "int" else (int, float)
+        return str(value) if isinstance(value, ok) and not isinstance(value, bool) else None
+    if kind == "list":
+        if not isinstance(value, list) or not all(_is_str(v) and v and "," not in v for v in value):
+            return None
+        return ",".join(value)
+    if not isinstance(value, dict):
+        return None
+    pairs = [(k, v) for k, v in value.items() if _is_str(v) and v and not set(",=") & set(k + v)]
+    return ",".join(f"{k}={v}" for k, v in pairs) if len(pairs) == len(value) else None
+
+
+def _unknown(path: Path, name: str, known: list[str]) -> GateError:
+    close = difflib.get_close_matches(name.rsplit(".", 1)[-1], [k.rsplit(".", 1)[-1] for k in known], n=1)
+    hint = f" — voulais-tu `{close[0]}` ?" if close else ""
+    return GateError(f"{path} : clé inconnue `{name}`{hint} (clés admises : {', '.join(sorted(known))})")
+
+
+def _file_config(root: Path) -> dict[str, str]:
+    """`<root>/agentik.toml`, validé, ramené aux valeurs brutes nommées comme les
+    variables. Toute clé inconnue ou mal typée est une erreur qui la nomme."""
+    path = root / FILE
     if not path.is_file():
+        _refuse_legacy(root)
         return {}
     try:
-        env = tomllib.loads(path.read_text()).get("env") or {}
+        data = tomllib.loads(path.read_text())
     except (OSError, ValueError) as e:  # TOMLDecodeError et UnicodeDecodeError
         raise GateError(f"{path} illisible : {e}") from None
     out = {}
-    # `[env]` est une table, ou une liste de tables (`[[env]]`) appliquées dans l'ordre
-    for table in env if isinstance(env, list) else [env]:
-        for key, value in table.items() if isinstance(table, dict) else ():
-            if not key.startswith(PREFIX) or key[len(PREFIX) :] in known:
-                continue
-            if isinstance(value, dict):  # forme `{ value = "…", … }`
-                value = value.get("value")
-            if value is None or value is False:  # `false` = variable retirée
-                out.pop(key[len(PREFIX) :], None)
-                continue
-            value = str(value).lower() if isinstance(value, bool) else str(value)
-            if "{{" in value:
-                raise GateError(
-                    f"{path} : {key} est un gabarit mise ({value!r}), non évaluable "
-                    "sans mise — écris une valeur littérale ou exporte la variable"
-                )
-            out[key[len(PREFIX) :]] = value
+    top = FILE_KEYS[""]
+    for name, value in data.items():
+        if name in top:
+            entries = [(name, name, value, *top[name])]
+        elif name in FILE_KEYS:
+            if not isinstance(value, dict):
+                raise GateError(f"{path} : `{name}` doit être une table (`[{name}]`)")
+            for key in value:
+                if key not in FILE_KEYS[name]:
+                    raise _unknown(path, f"{name}.{key}", [f"{name}.{k}" for k in FILE_KEYS[name]])
+            entries = [(f"{name}.{k}", k, v, *FILE_KEYS[name][k]) for k, v in value.items()]
+        else:
+            raise _unknown(path, name, [k for k in FILE_KEYS if k] + list(top))
+        for full, _, raw, var, kind in entries:
+            converted = _convert(raw, kind)
+            if converted is None:
+                extra = " sans virgule" if kind == "list" else " sans virgule ni `=`" if kind == "map" else ""
+                raise GateError(f"{path} : `{full}` doit être {_TYPES[kind]}{extra} (lu : {raw!r})")
+            out[var] = converted
     return out
+
+
+def _legacy(path: Path) -> bool:
+    """Ce fichier mise définit-il des `AGENTIK_*` dans `[env]` ? Illisible : on
+    cherche le préfixe dans le texte, dans le doute c'est oui."""
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return False
+    try:
+        env = tomllib.loads(text).get("env") or {}
+    except ValueError:
+        return PREFIX in text
+    tables = env if isinstance(env, list) else [env]
+    return any(str(k).startswith(PREFIX) for t in tables if isinstance(t, dict) for k in t)
+
+
+def _refuse_legacy(root: Path) -> None:
+    """Sans agentik.toml, un mise.toml qui porte encore des `AGENTIK_*` est une
+    configuration à migrer : tourner avec les défauts mesurerait autre chose."""
+    for name in ("mise.toml", ".mise.toml"):
+        if _legacy(root / name):
+            raise GateError(
+                f"{root / name} porte encore des variables {PREFIX}* dans [env] et il n'y a pas de "
+                f"{FILE} à la racine : les gates ne lisent plus la configuration de mise. Migre ces "
+                f"valeurs dans {root / FILE} (correspondance : README des gates) et retire-les de {name}."
+            )
 
 
 def _source(root: Path) -> dict[str, str]:
     """Les valeurs brutes, sans préfixe. SEUL endroit qui connaît leur origine :
-    le `mise.toml` du projet, recouvert par l'environnement."""
-    env = _env()
-    return {**_mise_env(root, env), **env}
+    l'`agentik.toml` du projet, recouvert par l'environnement."""
+    return {**_file_config(root), **_env()}
 
 
 def git_root(start: Path) -> Path | None:
@@ -260,7 +376,7 @@ class Lane:
             return False
         if not self.tests:
             raise GateError(
-                f"configuration manquante : {PREFIX}{self.name.upper()}_TESTS "
+                f"configuration manquante : {where(self.name.upper() + '_TESTS')} "
                 "(motifs des fichiers de test)"
             )
         return any(glob_re(p).match(root_rel) for p in self.tests)
@@ -276,14 +392,15 @@ class Config:
     def lane(self, name: str) -> Lane:
         if name not in self.lanes:
             raise GateError(
-                f"configuration manquante : {PREFIX}{name.upper()}_DIR "
+                f"configuration manquante : {where(name.upper() + '_DIR')} "
                 f"(dossier {name} du projet)"
             )
         lane = self.lanes[name]
         if not (self.root / lane.src_root).is_dir():
             raise GateError(
                 f"dossier de sources introuvable : {lane.src_root} "
-                f"(racine {self.root}) — vérifie {PREFIX}{name.upper()}_DIR/_SRC"
+                f"(racine {self.root}) — vérifie `{name}.dir` et `{name}.src` dans {FILE} "
+                f"(ou {PREFIX}{name.upper()}_DIR/_SRC)"
             )
         return lane
 
@@ -300,7 +417,7 @@ class Config:
     def require(self, key: str, what: str) -> str:
         value = self.raw.get(key)
         if not value:
-            raise GateError(f"configuration manquante : {PREFIX}{key} ({what})")
+            raise GateError(f"configuration manquante : {where(key)} ({what})")
         return value
 
     def seuil(self, name: str) -> float:
@@ -311,7 +428,7 @@ class Config:
             return float(raw)
         except ValueError:
             raise GateError(
-                f"{PREFIX}SEUIL_{name.upper()}={raw!r} n'est pas un nombre"
+                f"{where('SEUIL_' + name.upper())} : {raw!r} n'est pas un nombre"
             ) from None
 
     def tool(self, name: str, lane: str | None = None, **values: str) -> list[str]:
@@ -331,7 +448,7 @@ class Config:
         try:
             return float(raw) if raw else default
         except ValueError:
-            raise GateError(f"{PREFIX}{key}={raw!r} n'est pas un nombre") from None
+            raise GateError(f"{where(key)} : {raw!r} n'est pas un nombre") from None
 
     @property
     def main_branch(self) -> str | None:
@@ -348,7 +465,7 @@ class Config:
         raise GateError(
             "architecture.json introuvable (cherché : "
             + ", ".join(candidates)
-            + f") — crée-le ou renseigne {PREFIX}ARCHITECTURE"
+            + f") — crée-le ou renseigne {where('ARCHITECTURE')}"
         )
 
     def tmp_parent(self) -> str | None:

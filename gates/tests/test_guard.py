@@ -484,3 +484,28 @@ def test_the_root_an_agent_writes_in_is_noted_for_the_end_of_turn_hook(root, wor
     check(write(root, str(worktree / "backend/src/services/p.py"), "x = 1", **ids), "ALLOW")
     assert noted.read_text() == str(worktree)
     check(write(root, str(worktree / "backend/src/services/q.py"), "x = 1", **DEV), "ALLOW")  # session principale : rien
+
+
+# ── CONFIG : la configuration du projet appartient à l'orchestrateur ─────────
+
+
+@pytest.mark.parametrize("role", ["dev", "qa", "func", "eval"])
+@pytest.mark.parametrize("name", ["agentik.toml", "architecture.json", "mise.toml", ".mise.toml"])
+def test_no_subagent_writes_the_project_configuration(root, role, name):
+    for ev in (write(root, name, "x = 1\n"), edit(root, name, "x = 2")):
+        verdict = g.decide(ev, role)
+        assert verdict and verdict[0] == "CONFIG" and "l'orchestrateur qui la modifie" in verdict[1]
+
+
+def test_the_configured_architecture_file_is_protected_under_any_name(root, monkeypatch):
+    (root / "regles").mkdir()
+    (root / "regles/couches.json").write_text(json.dumps(ARCH))
+    monkeypatch.setenv("AGENTIK_ARCHITECTURE", "regles/couches.json")
+    assert g.decide(write(root, "regles/couches.json", "{}"), "dev")[0] == "CONFIG"
+    assert g.decide(write(root, "architecture/architecture.json", "{}"), "dev")[0] == "CONFIG"
+
+
+def test_a_subagent_named_by_its_type_is_refused_too_and_the_main_session_is_not(root):
+    assert g.decide(write(root, "agentik.toml", "x = 1\n", agent_type="dev-react"))[0] == "CONFIG"
+    assert g.decide(write(root, "agentik.toml", "max_blocks = 3\n")) is None  # l'orchestrateur
+    assert g.decide(write(root, "backend/src/models/n.py", "N = 1\n"), "dev") is None  # le reste passe

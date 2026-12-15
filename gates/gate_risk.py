@@ -54,7 +54,7 @@ from common import (
     tempdir,
     with_baseline,
 )
-from config import Config, GateError, load
+from config import Config, GateError, load, where
 
 Hits = dict[str, dict[int, int]]
 
@@ -77,7 +77,7 @@ def read_report(cfg: Config, lane: str, out: Path) -> Hits:
         return read_lcov(out / "lcov.info", lane_dir)
     raise GateError(
         f"la commande de test {lane} n'a laissé ni coverage.json ni lcov.info dans "
-        f"son dossier de sortie — vérifie AGENTIK_{lane.upper()}_TEST_CMD (joker {{out}})"
+        f"son dossier de sortie — vérifie {where(lane.upper() + '_TEST_CMD')} (joker {{out}})"
     )
 
 

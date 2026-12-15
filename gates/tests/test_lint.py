@@ -121,12 +121,12 @@ def test_default_commands():
 
 def test_the_file_is_checked_in_its_own_worktree(repo, tools, monkeypatch):
     """`cwd` = dépôt principal, fichier dans le worktree de la tâche : l'outil tourne
-    dans le worktree, avec la configuration lue dans SON mise.toml."""
+    dans le worktree, avec la configuration lue dans SON agentik.toml."""
     wt = repo.parent / "proj-wt" / "tache"
     sh(repo, "git", "worktree", "add", "-q", "-b", "tache", str(wt))
     for k in ("ROOT", "BACKEND_DIR", "BACKEND_TESTS", "FRONTEND_DIR", "FRONTEND_TESTS"):
         monkeypatch.delenv(f"AGENTIK_{k}")
-    (wt / "mise.toml").write_text('[env]\nAGENTIK_BACKEND_DIR = "backend"\n')
+    (wt / "agentik.toml").write_text('[backend]\ndir = "backend"\n')
     ev = event(repo, "x")
     ev["tool_input"]["file_path"] = str(wt / "backend/src/services/x.py")
     assert hook(ev).stdout == ""

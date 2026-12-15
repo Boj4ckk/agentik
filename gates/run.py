@@ -50,10 +50,17 @@ est branché sur DEUX hooks de chaque agent :
     script manquant et ne bloque pas, or la sortie d'une gate peut contenir ces
     mots. Vert : aucune sortie.
 
-  Racine : le dépôt où l'agent a écrit (noté par guard.py), sinon celui de
-  `cwd`. Un sous-agent garde le `cwd` de la session alors qu'il travaille dans
-  le worktree de la tâche : mesurer `cwd` rendrait un verdict vert sur un arbre
-  que personne n'a touché.
+  Racine : le dépôt où l'agent a écrit, noté par guard.py à chaque écriture
+  acceptée. Un sous-agent garde le `cwd` de la session alors qu'il travaille
+  dans le worktree de la tâche : mesurer `cwd` jugerait un arbre qui n'est pas
+  le sien. Un sous-agent sans racine notée n'a donc rien écrit par ses outils
+  d'écriture (il s'arrête tôt pour poser une question, signaler un blocage) :
+  le hook ne mesure rien et laisse passer, sans compter de refus. Le repli sur
+  `cwd` ne vaut que pour la session principale (événement sans `agent_id`), où
+  `cwd` est bien le dossier de travail.
+  Angle mort assumé : un sous-agent qui n'écrirait QUE par des commandes shell
+  n'a pas de racine notée et n'est pas jugé ici. Le garde ne suit pas ce que
+  fait une commande ; c'est l'orchestrateur qui relance `run.py` lui-même.
 
   Limite de boucle : UN compteur par agent (session + agent), commun aux deux
   hooks. Après AGENTIK_MAX_BLOCKS refus consécutifs (défaut 3), le hook laisse
@@ -221,12 +228,12 @@ def report(results: list[Result], notes: list[str], wall: float, base: str, free
     return "\n".join(lines)
 
 
-def hook_root(ev: dict) -> str | None:
-    """Où mesurer : le dépôt où cet agent a écrit (noté par guard.py), sinon `cwd`."""
+def noted_root(ev: dict) -> str | None:
+    """Le dépôt où cet agent a écrit, noté par guard.py ; None s'il n'a rien écrit."""
     noted = state_file(ev, "root")
     if noted.is_file() and Path(noted.read_text().strip()).is_dir():
         return noted.read_text().strip()
-    return ev.get("cwd")
+    return None
 
 
 def _blocks(ev: dict) -> dict:
@@ -313,7 +320,7 @@ def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str,
     for lane in lanes:
         cfg.lane(lane)
     if not lanes:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     if args.describe:
         return False, describe.text(cfg, lanes, args.author), None
     base, freeze = resolve_base(cfg, args.base), resolve_freeze(cfg, args.freeze)
@@ -354,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.describe and args.hook:
         p.error("--describe et --hook s'excluent")
 
-    ev, limit, fp = {}, 3, None
+    ev, limit, fp, root = {}, 3, None, None
     # en mode hook, un plantage laisserait passer sans rien mesurer ni compter
     errors = Exception if args.hook else (GateError, ValueError)
     try:
@@ -363,7 +370,10 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(ev, dict):
                 ev = {}
                 raise ValueError("événement de hook illisible : un objet JSON est attendu")
-        cfg = load(hook_root(ev) if args.hook else None)
+            root = noted_root(ev)
+            if root is None and ev.get("agent_id"):
+                return 0  # sous-agent qui n'a rien écrit : rien à juger, aucun refus compté
+        cfg = load((root or ev.get("cwd")) if args.hook else None)
         limit = int(cfg.number("MAX_BLOCKS", 3))
         blocked, text, fp = measure(args, ev, cfg)
     except errors as e:

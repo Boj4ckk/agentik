@@ -58,7 +58,7 @@ class Change(NamedTuple):
 def test_changes(cfg: Config, freeze: str) -> list[Change]:
     """Fichiers de test modifiés, supprimés ou renommés depuis `freeze` (git diff -M -U0)."""
     if not cfg.lanes:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     out = git(
         cfg, "diff", "-M", "-U0", *DIFF_OPTS, freeze, "--",
         *[cfg.lane(name).dir for name in cfg.lanes],

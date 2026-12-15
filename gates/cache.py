@@ -11,8 +11,8 @@ L'EMPREINTE résume tout ce dont le verdict dépend et qui se lit vite :
   - la sortie de `git status` (fichiers suivis modifiés, index compris, et
     fichiers non suivis non ignorés) et le CONTENU de chacun de ces fichiers :
     avec HEAD, c'est tout ce qui diffère de la base ;
-  - la configuration effective (toutes les `AGENTIK_*`, environnement et
-    `mise.toml` fusionnés) ;
+  - la configuration effective (`agentik.toml` recouvert par les `AGENTIK_*`
+    de l'environnement) et le contenu d'`agentik.toml` lui-même ;
   - le code des gates elles-mêmes.
 
 Jamais de faux vert : dans le doute, pas d'empreinte (`None`), donc on relance.
@@ -37,7 +37,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from config import Config, state_file
+from config import FILE, Config, state_file
 
 HERE = Path(__file__).resolve().parent
 MAX_BYTES = 32 * 1024 * 1024  # contenu lu au plus ; au-delà, pas d'empreinte
@@ -95,6 +95,8 @@ def fingerprint(cfg: Config, plan: str, base: str, freeze: str) -> str | None:
     budget = MAX_BYTES
     try:
         _own_code(h)
+        conf = cfg.root / FILE
+        h.update(b"config:" + (conf.read_bytes() if conf.is_file() else b"absent") + b"\0")
         for raw in paths:
             path = cfg.root / os.fsdecode(raw)
             if path.is_symlink():

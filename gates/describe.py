@@ -17,6 +17,7 @@ from config import Config
 from lint import CHECKS, TYPE_CHECKERS
 
 HANDBACK_MAX = 3  # retenues du rapport que Claude Code accorde à un hook (cf. run.py)
+CONFIG_FILES = "`agentik.toml`, `architecture.json`, `mise.toml`"
 DISABLING = "`# noqa`, `# type: ignore`, `eslint-disable`, `@ts-ignore`, `pragma: no cover`…"
 
 
@@ -99,7 +100,8 @@ def text(cfg: Config, lanes: list[str], author: bool = False) -> str:
             "Contrôles automatiques sur ton travail (auteur de tests). Leur message dit quoi corriger.",
             f"- Avant chaque écriture ou commande, sont refusés : tout fichier qui n'est pas un "
             f"fichier de test ({patterns}), un secret en clair, une commande destructive, "
-            "`git commit` / `git push`, le lancement d'un service.",
+            f"`git commit` / `git push`, le lancement d'un service, toute écriture dans la "
+            f"configuration du projet ({CONFIG_FILES}).",
             f"- Après chaque écriture : {_after_write(cfg, lanes, types=False)}, sans contrôle de types.",
             "- Avant la remise de ton rapport : chaque fichier de test ajouté est collecté par le "
             "lanceur et contient au moins un test en échec (entièrement vert s'il porte le mot "
@@ -111,7 +113,8 @@ def text(cfg: Config, lanes: list[str], author: bool = False) -> str:
         f"Contrôles automatiques sur ton travail ({' et '.join(lanes)}). Leur message dit quoi corriger.",
         "- Avant chaque écriture ou commande, sont refusés : un secret en clair, une commande "
         "destructive, `git commit` / `git push`, le lancement d'un service, la modification "
-        "d'un test déjà commité, un import que l'architecture du projet n'autorise pas à cette couche.",
+        "d'un test déjà commité, un import que l'architecture du projet n'autorise pas à cette "
+        f"couche, toute écriture dans la configuration du projet ({CONFIG_FILES}).",
         f"- Après chaque écriture : {_after_write(cfg, lanes, types=True)}. Corrige avant d'écrire autre chose.",
         "- Avant la remise de ton rapport, tout doit être vert :",
     ]

@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     base = resolve_base(cfg, args.base)
     dirs = [cfg.lane(name).dir for name in cfg.lanes]
     if not dirs:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     lines = added_text(cfg, base, dirs)
     bad = violations(lines)
     if not bad:

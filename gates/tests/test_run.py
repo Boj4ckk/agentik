@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import config
 import pytest
 import run as launcher
 
@@ -133,8 +134,24 @@ def test_project_task_crashing_blocks(proj, capsys):
 def test_broken_mise_config_blocks(proj, capsys):
     (proj / "mise.toml").write_text("[tasks\nceci n'est pas du toml")
     assert launcher.main(["--base", "HEAD", "backend"]) == 1
-    out = capsys.readouterr().out  # la configuration elle-même y est lue : refus dès le chargement
-    assert "n'a pas pu tourner" in out and "mise.toml illisible" in out
+    out = capsys.readouterr().out  # la configuration n'y est plus lue : c'est la tâche qui ne se liste pas
+    assert "[PLANTAGE] gates:backend" in out and "impossible de lister les tâches mise" in out
+
+
+def test_a_project_still_configured_in_mise_toml_is_told_to_migrate(proj, capsys):
+    (proj / "mise.toml").write_text('[env]\nAGENTIK_SEUIL_COMPLEXITE = "3"\n')
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    out = capsys.readouterr().out
+    assert "n'a pas pu tourner" in out and "Migre ces valeurs" in out and "agentik.toml" in out
+
+
+def test_agentik_toml_is_part_of_the_green_memory(proj):
+    (proj / ".gitignore").write_text("agentik.toml\n")  # même ignoré par git, son contenu compte
+    sh_commit(proj)
+    (proj / "agentik.toml").write_text("# un\n")
+    assert hook(proj).stdout == "" and hook(proj).stdout == "" and proj.runs() == 1
+    (proj / "agentik.toml").write_text("# deux\n")
+    assert hook(proj).stdout == "" and proj.runs() == 2
 
 
 @mise
@@ -147,9 +164,12 @@ def test_other_tasks_do_not_count_as_the_extension_point(proj, capsys):
 # ── mode hook (Stop / SubagentStop) ──────────────────────────────────────────
 
 
-def hook(proj, **extra):
+def hook(proj, noted=True, **extra):
+    """Rejoue un hook. `noted` : le garde a noté que cet agent a écrit dans `proj`."""
     ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "a1",
           "agent_type": "dev-fastapi", "stop_hook_active": False, **extra}
+    if noted and ev.get("agent_id"):
+        config.state_file(ev, "root").write_text(str(proj))
     return subprocess.run([sys.executable, str(RUN), "--hook", "--base", "HEAD", "backend"],
                           input=json.dumps(ev), capture_output=True, text=True)
 
@@ -218,11 +238,11 @@ def test_hook_measures_the_tree_the_agent_wrote_in_not_cwd(proj, monkeypatch):
     sh(proj, "git", "worktree", "add", "-q", "-b", "tache", str(wt))
     monkeypatch.delenv("AGENTIK_ROOT")
     (wt / "backend/src/services/x.py").write_text("def f(x):\n    return x  # noqa\n")
-    assert hook(proj).stdout == ""  # rien de noté : `cwd`, où rien n'a changé
+    assert hook(proj, noted=False).stdout == ""  # rien de noté : rien n'est mesuré
     ids = {"session_id": "s1", "agent_id": "a1", "agent_type": "qa-author"}
     assert guard.decide({"cwd": str(proj), "tool_name": "Write", **ids,
                          "tool_input": {"file_path": str(wt / "backend/tests/test_n.py"), "content": "x = 1"}}) is None
-    out = json.loads(hook(proj).stdout)
+    out = json.loads(hook(proj, noted=False).stdout)
     assert out["decision"] == "block" and f"arbre mesuré : {wt}" in out["reason"]
     assert "backend/src/services/x.py:2" in out["reason"]
 
@@ -301,6 +321,40 @@ def test_after_the_release_a_changed_tree_starts_a_new_cycle(proj, monkeypatch):
     assert again.returncode == 2 and "Refus 1/1" in again.stderr
 
 
+# ── un sous-agent qui n'a rien écrit n'est pas jugé ──────────────────────────
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "SubagentStop"])
+def test_a_subagent_that_wrote_nothing_passes_unmeasured_and_uncounted(proj, event):
+    """Il s'arrête tôt (question, blocage) : `cwd` est le dossier de la session de
+    l'orchestrateur, pas son arbre. Rouge ou non, on ne le mesure pas."""
+    (proj / "backend/src/services/x.py").write_text(RED)  # modifications de quelqu'un d'autre
+    for _ in range(4):
+        r = hook(proj, noted=False, hook_event_name=event)
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert not (proj.parent / "runs.log").exists()
+    assert not config.state_file({"session_id": "s1", "agent_id": "a1"}, "blocks").exists()
+    assert "Refus 1/3" in handback(proj).stderr  # dès qu'il a écrit : jugé, premier refus
+
+
+def test_a_subagent_that_wrote_nothing_passes_even_outside_any_project(proj, tmp_path):
+    r = hook(proj, noted=False, cwd=str(tmp_path))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_the_main_session_is_still_measured_in_cwd(proj):
+    """Sans `agent_id` (agent lancé comme session principale), `cwd` est son dossier."""
+    (proj / "backend/src/services/x.py").write_text(RED)
+    out = json.loads(hook(proj, agent_id=None).stdout)
+    assert out["decision"] == "block" and f"arbre mesuré : {proj}" in out["reason"]
+
+
+def test_a_noted_root_that_no_longer_exists_is_not_measured(proj):
+    ev = {"session_id": "s1", "agent_id": "a1"}
+    config.state_file(ev, "root").write_text(str(proj.parent / "worktree-supprimé"))
+    assert hook(proj, noted=False).stdout == ""
+
+
 # ── mémoire du vert : ne rien relancer quand rien n'a changé ─────────────────
 
 
@@ -335,7 +389,7 @@ def test_a_manual_run_ignores_the_memory_unless_asked(proj, capsys):
 
 def test_no_cache_turns_the_memory_off_in_hook_mode(proj):
     for _ in range(2):
-        ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "a1"}
+        ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1"}
         subprocess.run([sys.executable, str(RUN), "--hook", "--no-cache", "--base", "HEAD", "backend"],
                        input=json.dumps(ev), capture_output=True, text=True, check=True)
     assert proj.runs() == 2

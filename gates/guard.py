@@ -27,6 +27,10 @@ Issu de `guardrails_eval.py` de HiLite. Règles :
   SERVICE    sous-agents  pas de `mise`, `docker compose`, `supabase start|stop|db reset`
   ARBRE      func, eval   pas de commande git qui déplace l'arbre de travail
                           (`stash`, `checkout`, `reset`, `restore`, `clean`…)
+  CONFIG     sous-agents  n'écrit ni `agentik.toml`, ni `architecture.json`, ni
+                          `mise.toml` : il pourrait y baisser un seuil, autoriser
+                          une couche ou affaiblir une tâche. L'orchestrateur
+                          (session principale, sans hook) garde ce droit.
   GEL        rôle dev     un fichier de test qui existe au commit du gel n'est
                           ni réécrit ni édité (en créer un nouveau est permis)
   TESTS      rôle qa      n'écrit que des fichiers de test
@@ -40,7 +44,7 @@ Issu de `guardrails_eval.py` de HiLite. Règles :
 Abandonné de l'original : les règles STATE et SCOPE, les fenêtres d'étape de
 FROZEN, l'outil `apply_patch` et le format d'événement d'opencode.
 
-Rôle : `--role dev|qa|func|eval`, sinon déduit de `agent_type` (AGENTIK_ROLES,
+Rôle : `--role dev|qa|func|eval`, sinon déduit de `agent_type` (`[roles]`,
 défaut ci-dessous). Sans rôle, seules les règles « tous » et « sous-agents »
 s'appliquent.
 
@@ -182,7 +186,7 @@ JWT_PAYLOAD_RE = re.compile(r"eyJ[\w-]+\.(eyJ[\w-]+)\.")
 
 def _allowed_secret(found: str, cfg: Config) -> bool:
     """Exceptions DÉCLARÉES par le projet (clés publiques de démonstration…).
-    Aucune n'est codée ici : AGENTIK_SECRET_ALLOW, AGENTIK_SECRET_ALLOW_JWT_ISS."""
+    Aucune n'est codée ici : `[secrets] allow` et `allow_jwt_issuers`."""
     if any(k in found for k in cfg.list("SECRET_ALLOW")):
         return True
     issuers = cfg.list("SECRET_ALLOW_JWT_ISS")
@@ -276,6 +280,26 @@ def r_tree(ev: Event) -> str | None:
     return None
 
 
+PROTECTED = ("agentik.toml", "architecture.json", "mise.toml", ".mise.toml")
+
+
+def r_config(ev: Event) -> str | None:
+    if not (ev.agent or ev.role) or ev.tool not in ("Write", "Edit") or not ev.file:
+        return None
+    protected = ev.file.name in PROTECTED
+    if not protected and ev.repo:
+        try:  # le fichier d'architecture peut porter un autre nom (`architecture` dans agentik.toml)
+            protected = ev.file == ev.cfg.architecture_path().resolve()
+        except GateError:
+            protected = False
+    if protected:
+        return (
+            f"{ev.file.name} est la configuration du projet (seuils, couches, tâches) : "
+            "c'est l'orchestrateur qui la modifie. Si elle te bloque, arrête-toi et dis-lui pourquoi."
+        )
+    return None
+
+
 def r_frozen(ev: Event) -> str | None:
     if ev.role != "dev" or not ev.path or not ev.cfg.is_test(ev.path):
         return None
@@ -316,7 +340,7 @@ def _code_dirs(cfg: Config) -> list[str]:
     voie, et la partie littérale de chaque motif de test (`backend/tests/**` →
     `backend/tests`)."""
     if not cfg.lanes:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     dirs = set()
     for lane in cfg.lanes.values():
         dirs.add(lane.src_root)
@@ -363,6 +387,7 @@ RULES = {
     "GIT": r_git,
     "SERVICE": r_service,
     "ARBRE": r_tree,
+    "CONFIG": r_config,
     "GEL": r_frozen,
     "TESTS": r_tests_only,
     "ECRITURE": r_write,

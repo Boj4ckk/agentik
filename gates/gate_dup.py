@@ -74,7 +74,7 @@ def new_clones(cfg: Config, base: str) -> list[dict]:
     """Clones absents de l'arbre de `base`. GateError si jscpd ne produit rien."""
     roots = scan_roots(cfg)
     if not roots:
-        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+        raise GateError("aucune voie configurée (`[backend] dir` / `[frontend] dir` dans agentik.toml)")
     ignore = IGNORE + [
         "**/" + pat for lane in cfg.lanes.values() for pat in lane.tests
     ]

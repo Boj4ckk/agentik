@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from common import added_text, main_guarded, parser, resolve_base
-from config import Config, GateError, load
+from config import Config, GateError, load, where
 
 VAR_USE_RE = re.compile(r"var\(\s*(--[\w-]+)\s*([,)])")
 CSS_DEF_RE = re.compile(r"(--[\w-]+)\s*:")
@@ -59,17 +59,17 @@ def rules(cfg: Config) -> Rules:
     exempt = cfg.list("CSS_TOKEN_FILES")
     if not exempt:
         raise GateError(
-            "configuration manquante : AGENTIK_CSS_TOKEN_FILES (fichiers CSS qui "
+            f"configuration manquante : {where('CSS_TOKEN_FILES')} (fichiers CSS qui "
             "définissent les variables du projet)"
         )
     missing = [f for f in exempt if not (cfg.root / f).is_file()]
     if missing:
-        raise GateError(f"AGENTIK_CSS_TOKEN_FILES cite des fichiers absents : {', '.join(missing)}")
+        raise GateError(f"{where('CSS_TOKEN_FILES')} cite des fichiers absents : {', '.join(missing)}")
     prefixes = {}
     for pair in cfg.list("CSS_PREFIXES"):
         family, sep, prefix = pair.partition("=")
         if not sep or not prefix.startswith("--"):
-            raise GateError(f"AGENTIK_CSS_PREFIXES : « {pair} » n'est pas `famille=--préfixe`")
+            raise GateError(f"{where('CSS_PREFIXES')} : « {pair} » n'est pas `famille=--préfixe`")
         prefixes[family.strip()] = prefix.strip()
     return Rules(cfg.root, lane.src_root, exempt, prefixes)
 
