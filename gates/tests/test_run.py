@@ -1,0 +1,176 @@
+"""Contrôle de run.py : gates en parallèle, tests lancés une fois par côté, tâche
+facultative du projet (`mise run gates:<voie>`), mode hook.
+
+Dépôt jetable, fausse commande de test qui compte ses lancements. git, radon et
+jscpd (s'il est joignable) sont réels ; les tests `mise` sont sautés sans mise.
+
+Lancer : uvx pytest gates/tests/test_run.py -q
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import run as launcher
+
+RUN = Path(launcher.__file__)
+FAKE = """\
+import json, sys, pathlib
+out, rc = sys.argv[1], int(sys.argv[2])
+log = pathlib.Path(sys.argv[3]); log.write_text(log.read_text() + "x" if log.exists() else "x")
+open(out + "/coverage.json", "w").write(json.dumps({"files": {}}))
+sys.exit(rc)
+"""
+
+
+@pytest.fixture
+def proj(repo, monkeypatch):
+    """Projet backend seul ; jscpd remplacé par un faux qui ne trouve aucun clone."""
+    fake = repo.parent / "fake_tests.py"
+    fake.write_text(FAKE)
+    jscpd = repo.parent / "fake_jscpd.py"
+    jscpd.write_text(
+        "import sys, json\nout = sys.argv[sys.argv.index('--output') + 1]\n"
+        "open(out + '/jscpd-report.json', 'w').write(json.dumps({'duplicates': []}))\n"
+    )
+    monkeypatch.delenv("AGENTIK_FRONTEND_DIR")
+    monkeypatch.setenv("AGENTIK_JSCPD_CMD", f"{sys.executable} {jscpd}")
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(repo))
+    monkeypatch.setenv("AGENTIK_TMPDIR", str(repo.parent))
+
+    def tests(rc=0):
+        monkeypatch.setenv(
+            "AGENTIK_BACKEND_TEST_CMD", f"{sys.executable} {fake} {{out}} {rc} {repo.parent / 'runs.log'}"
+        )
+
+    tests(0)
+
+    class Proj(type(repo)):
+        pass
+
+    p = Proj(repo)
+    p.tests, p.runs = tests, lambda: len((repo.parent / "runs.log").read_text())
+    return p
+
+
+def test_all_green(proj, capsys):
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    out = capsys.readouterr().out
+    for name in ("tests gelés", "désactivations", "duplication", "complexité backend", "tests+couverture+risque backend"):
+        assert f"] {name} (" in out
+    assert "VERT : 5/5" in out and "absente — ignorée" in out
+    assert proj.runs() == 1  # la suite n'a tourné qu'UNE fois
+
+
+def test_one_failure_blocks_but_every_gate_still_reports(proj, capsys):
+    (proj / "backend/src/services/x.py").write_text("def f(x):\n    return x  # type: ignore\n")
+    (proj / "backend/tests/test_x.py").write_text("def test_f():\n    assert 1 == 1\n")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    out = capsys.readouterr().out
+    assert "[KO      ] désactivations" in out and "[KO      ] tests gelés" in out
+    assert "[OK      ] complexité backend" in out and "BLOQUÉ : 2/5" in out
+    assert "tâche du projet non lancée" in out
+
+
+def test_red_suite_blocks(proj, capsys):
+    proj.tests(rc=1)
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    assert "suite backend rouge" in capsys.readouterr().out
+
+
+def test_a_gate_that_cannot_run_blocks(proj, capsys, monkeypatch):
+    monkeypatch.setenv("AGENTIK_JSCPD_CMD", "jscpd-qui-n-existe-pas")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    out = capsys.readouterr().out
+    assert "[ERREUR  ] duplication" in out and "n'a pas pu tourner" in out
+
+
+def test_unknown_base_blocks_with_a_clear_message(proj, capsys):
+    assert launcher.main(["--base", "deadbeefdeadbeef", "backend"]) == 1
+    assert "commit de base introuvable" in capsys.readouterr().out
+
+
+def test_unconfigured_lane_blocks(proj, capsys):
+    assert launcher.main(["--base", "HEAD", "frontend"]) == 1
+    assert "AGENTIK_FRONTEND_DIR" in capsys.readouterr().out
+
+
+mise = pytest.mark.skipif(not shutil.which("mise"), reason="mise absent")
+
+
+def mise_task(proj, body):
+    (proj / "mise.toml").write_text(f'[tasks."gates:backend"]\nrun = """{body}"""\n')
+
+
+@mise
+def test_project_task_present_and_green(proj, capsys):
+    mise_task(proj, "echo lint-ok")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    out = capsys.readouterr().out
+    assert "[OK      ] mise run gates:backend" in out and "VERT : 6/6" in out
+
+
+@mise
+def test_project_task_failing_blocks_with_its_message(proj, capsys):
+    mise_task(proj, "echo 'ruff: 3 erreurs dans api/x.py' ; exit 1")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    out = capsys.readouterr().out
+    assert "mise run gates:backend" in out and "ruff: 3 erreurs dans api/x.py" in out and "BLOQUÉ" in out
+
+
+@mise
+def test_project_task_crashing_blocks(proj, capsys):
+    mise_task(proj, "commande-qui-n-existe-pas-du-tout")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    assert "[PLANTAGE] mise run gates:backend" in capsys.readouterr().out
+
+
+@mise
+def test_broken_mise_config_blocks(proj, capsys):
+    (proj / "mise.toml").write_text("[tasks\nceci n'est pas du toml")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    assert "impossible de lister les tâches mise" in capsys.readouterr().out
+
+
+@mise
+def test_other_tasks_do_not_count_as_the_extension_point(proj, capsys):
+    (proj / "mise.toml").write_text('[tasks.local]\nrun = "exit 1"\n')
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    assert "absente — ignorée" in capsys.readouterr().out
+
+
+# ── mode hook (Stop / SubagentStop) ──────────────────────────────────────────
+
+
+def hook(proj, **extra):
+    ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "a1",
+          "agent_type": "dev-fastapi", "stop_hook_active": False, **extra}
+    return subprocess.run([sys.executable, str(RUN), "--hook", "--base", "HEAD", "backend"],
+                          input=json.dumps(ev), capture_output=True, text=True)
+
+
+def test_hook_green_is_silent(proj):
+    r = hook(proj)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_hook_blocks_with_decision_json_then_releases_after_the_limit(proj, monkeypatch):
+    monkeypatch.setenv("AGENTIK_MAX_BLOCKS", "2")
+    (proj / "backend/src/services/x.py").write_text("def f(x):\n    return x  # noqa\n")
+    for n in (1, 2):
+        r = hook(proj)
+        out = json.loads(r.stdout)
+        assert r.returncode == 0 and out["decision"] == "block"
+        assert "désactivations" in out["reason"] and f"Refus {n}/2" in out["reason"]
+    released = json.loads(hook(proj).stdout)
+    assert "decision" not in released and "toujours rouges" in released["systemMessage"]
+    assert json.loads(hook(proj, agent_id="a2").stdout)["decision"] == "block"  # compteur par agent
+
+
+def test_hook_cannot_run_blocks(proj, monkeypatch):
+    monkeypatch.delenv("AGENTIK_BACKEND_DIR")
+    out = json.loads(hook(proj).stdout)
+    assert out["decision"] == "block" and "AGENTIK_BACKEND_DIR" in out["reason"]
