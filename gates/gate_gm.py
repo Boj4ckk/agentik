@@ -10,14 +10,18 @@ AJOUTER, jamais en changer — sinon il déplace l'oracle pour le faire passer.
                 comparés au commit du gel (`--freeze`, sinon AGENTIK_FREEZE,
                 sinon HEAD : les agents ne commitent pas)
   - autorisé  : fichier de test ajouté ou renommé ; lignes AJOUTÉES (nouveaux
-                tests) ; parmi les lignes retirées, les lignes vides, celles d'une
-                instruction d'import (un refactor déplace du code) et celles dont
-                seul un chemin de module INTERNE a changé
-                (`vi.mock('../x')`, `patch("services.x.f")`)
-  - refusé    : fichier de test supprimé ; toute autre ligne retirée ou modifiée
-  - `--strict` : refuse AUSSI les imports et chemins internes modifiés — toute
-                ligne non vide retirée. C'est la règle écrite dans les agents dev
-                (« un import à mettre à jour : arrête-toi et remonte-le »).
+                tests) ; lignes vides retirées
+  - refusé    : fichier de test supprimé ; toute ligne non vide retirée ou
+                modifiée, IMPORTS COMPRIS. C'est le mode STRICT, le défaut, et
+                la règle écrite dans les agents dev (« un import à mettre à
+                jour : arrête-toi et remonte-le ») : un test gelé qui doit
+                changer repasse par son auteur.
+  - `--lenient` : tolère en plus, parmi les lignes retirées, celles d'une
+                instruction d'import (un refactor déplace du code) et celles
+                dont seul un chemin de module INTERNE a changé
+                (`vi.mock('../x')`, `patch("services.x.f")`). Désactivé par
+                défaut ; aucune variable de configuration ne l'active, pour
+                qu'un agent ne puisse pas se l'accorder.
 
 Abandonné de l'original : les dérogations lues dans tests.md. Un test qui doit
 changer est changé par son auteur, et le gel est repris au commit suivant.
@@ -142,10 +146,10 @@ def masker(path: str, py_layers: set[str]):
 
 
 def violations(
-    change: Change, old_text: str, py_layers: set[str] = frozenset(), strict: bool = False
+    change: Change, old_text: str, py_layers: set[str] = frozenset(), strict: bool = True
 ) -> list[str]:
-    """Lignes retirées qui ne sont ni vides, ni d'un import, ni un simple changement
-    de chemin. En mode strict : toute ligne retirée non vide."""
+    """Lignes retirées non vides (mode strict). Hors mode strict : celles qui ne
+    sont ni d'un import ni un simple changement de chemin interne."""
     mask = masker(change.old or "", py_layers)
     replacements = Counter(mask(a) for a in change.added)
     imports = None
@@ -169,7 +173,8 @@ def violations(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     p.add_argument("--freeze", help="commit du gel (défaut : AGENTIK_FREEZE, sinon HEAD)")
-    p.add_argument("--strict", action="store_true", help="refuse aussi les imports modifiés")
+    p.add_argument("--lenient", action="store_true", help="tolère les imports et chemins internes déplacés")
+    p.add_argument("--strict", action="store_true", help="sans effet : c'est le défaut (accepté pour compatibilité)")
     args = p.parse_args(argv)
     cfg = load()
     freeze = resolve_freeze(cfg, args.freeze)
@@ -187,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         show = run(["git", "show", f"{freeze}:{change.old}"], cfg.root, 60)
         if show.returncode != 0:
             raise GateError(f"git show {freeze[:8]}:{change.old} a échoué : {show.stderr.strip()[-200:]}")
-        ko += [f"{path} {v}" for v in violations(change, show.stdout, py_layers, args.strict)]
+        ko += [f"{path} {v}" for v in violations(change, show.stdout, py_layers, strict=not args.lenient)]
 
     if not ko:
         print(

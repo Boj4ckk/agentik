@@ -50,7 +50,7 @@ def check(path, old, removed_lines, added):
     """Lignes retirées désignées par leur numéro dans `old`."""
     lines = old.splitlines()
     change = gm.Change(path, path, [(n, lines[n - 1]) for n in removed_lines], added)
-    return gm.violations(change, old, PY_LAYERS)
+    return gm.violations(change, old, PY_LAYERS, strict=False)
 
 
 TS = "frontend-react/src/utils/x.test.ts"
@@ -116,14 +116,27 @@ def test_violations(path, old, removed, added, ok):
     assert (check(path, old, removed, added) == []) is ok
 
 
-def test_strict_refuses_import_and_path_changes_too():
-    """Mode strict : la règle des agents dev — même un import ne se touche pas."""
+def test_strict_is_the_default_and_refuses_import_and_path_changes_too():
+    """Mode strict (défaut) : la règle des agents dev — même un import ne se touche pas."""
     lines = TS_OLD.splitlines()
     change = gm.Change(TS, TS, [(7, lines[6])], ["vi.mock('../lib/api', () => ({}))"])
-    assert gm.violations(change, TS_OLD, PY_LAYERS) == []
-    assert len(gm.violations(change, TS_OLD, PY_LAYERS, strict=True)) == 1
+    assert gm.violations(change, TS_OLD, PY_LAYERS, strict=False) == []
+    assert len(gm.violations(change, TS_OLD, PY_LAYERS)) == 1
     blank = gm.Change(TS, TS, [(6, lines[5])], [])
-    assert gm.violations(blank, TS_OLD, PY_LAYERS, strict=True) == []  # ligne vide
+    assert gm.violations(blank, TS_OLD, PY_LAYERS) == []  # ligne vide
+
+
+def test_moved_import_is_refused_unless_lenient(cfg, repo, capsys):
+    """De bout en bout : un import déplacé dans un test gelé bloque par défaut ;
+    `--lenient` le tolère ; `--strict` reste accepté (c'est le défaut)."""
+    test = repo / "backend/tests/test_x.py"
+    test.write_text("from services.x import f\n\n\ndef test_f():\n    assert f(1) == 1\n")
+    commit(repo, "gel")
+    test.write_text("from services.y import f\n\n\ndef test_f():\n    assert f(1) == 1\n")
+    assert gm.main([]) == 1
+    assert "L1 : from services.x import f" in capsys.readouterr().out
+    assert gm.main(["--strict"]) == 1
+    assert gm.main(["--lenient"]) == 0
 
 
 def test_perimetre(cfg):

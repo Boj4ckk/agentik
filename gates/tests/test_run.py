@@ -132,7 +132,8 @@ def test_project_task_crashing_blocks(proj, capsys):
 def test_broken_mise_config_blocks(proj, capsys):
     (proj / "mise.toml").write_text("[tasks\nceci n'est pas du toml")
     assert launcher.main(["--base", "HEAD", "backend"]) == 1
-    assert "impossible de lister les tâches mise" in capsys.readouterr().out
+    out = capsys.readouterr().out  # la configuration elle-même y est lue : refus dès le chargement
+    assert "n'a pas pu tourner" in out and "mise.toml illisible" in out
 
 
 @mise
@@ -174,3 +175,91 @@ def test_hook_cannot_run_blocks(proj, monkeypatch):
     monkeypatch.delenv("AGENTIK_BACKEND_DIR")
     out = json.loads(hook(proj).stdout)
     assert out["decision"] == "block" and "AGENTIK_BACKEND_DIR" in out["reason"]
+
+
+def test_hook_that_cannot_run_is_released_after_the_limit_too(proj, monkeypatch):
+    """Un lanceur qui ne peut pas tourner (configuration) ne se corrige pas en
+    insistant : la limite de boucle s'applique aussi à ce cas."""
+    monkeypatch.delenv("AGENTIK_BACKEND_DIR")
+    monkeypatch.setenv("AGENTIK_MAX_BLOCKS", "1")
+    assert json.loads(hook(proj).stdout)["decision"] == "block"
+    released = json.loads(hook(proj).stdout)
+    assert "decision" not in released and "AGENTIK_BACKEND_DIR" in released["systemMessage"]
+
+
+def test_hook_default_limit_is_three_and_the_last_refusal_says_so(proj):
+    (proj / "backend/src/services/x.py").write_text("def f(x):\n    return x  # noqa\n")
+    reasons = [json.loads(hook(proj).stdout).get("reason", "") for _ in range(3)]
+    assert all(f"Refus {n}/3" in r for n, r in zip((1, 2, 3), reasons))
+    assert "dernier refus" not in reasons[1] and "dernier refus" in reasons[2]
+    assert "decision" not in json.loads(hook(proj).stdout)  # quatrième arrêt : libre
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1  # le verdict, lui, reste rouge
+
+
+def test_hook_a_green_turn_resets_the_count(proj, monkeypatch):
+    monkeypatch.setenv("AGENTIK_MAX_BLOCKS", "2")
+    src = proj / "backend/src/services/x.py"
+    for _ in range(2):  # rouge, vert, rouge, vert : jamais deux refus CONSÉCUTIFS
+        src.write_text("def f(x):\n    return x  # noqa\n")
+        assert "Refus 1/2" in json.loads(hook(proj).stdout)["reason"]
+        src.write_text("def f(x):\n    return x\n")
+        assert hook(proj).stdout == ""
+
+
+def test_hook_measures_the_tree_the_agent_wrote_in_not_cwd(proj, monkeypatch):
+    """Sous-agent : `cwd` = dépôt principal (propre), écritures dans le worktree de
+    la tâche. Le verdict porte sur le worktree."""
+    from conftest import sh
+
+    import guard
+
+    wt = proj.parent / "proj-wt" / "tache"
+    sh(proj, "git", "worktree", "add", "-q", "-b", "tache", str(wt))
+    monkeypatch.delenv("AGENTIK_ROOT")
+    (wt / "backend/src/services/x.py").write_text("def f(x):\n    return x  # noqa\n")
+    assert hook(proj).stdout == ""  # rien de noté : `cwd`, où rien n'a changé
+    ids = {"session_id": "s1", "agent_id": "a1", "agent_type": "qa-author"}
+    assert guard.decide({"cwd": str(proj), "tool_name": "Write", **ids,
+                         "tool_input": {"file_path": str(wt / "backend/tests/test_n.py"), "content": "x = 1"}}) is None
+    out = json.loads(hook(proj).stdout)
+    assert out["decision"] == "block" and f"arbre mesuré : {wt}" in out["reason"]
+    assert "backend/src/services/x.py:2" in out["reason"]
+
+
+# ── options des tests gelés et plan de l'auteur de tests ─────────────────────
+
+
+def test_frozen_tests_are_strict_by_default(proj, capsys):
+    test = proj / "backend/tests/test_x.py"
+    test.write_text("from services.x import f\n\n\ndef test_f():\n    assert True\n")
+    sh_commit(proj)
+    test.write_text("from services.y import f\n\n\ndef test_f():\n    assert True\n")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 1
+    assert "[KO      ] tests gelés" in capsys.readouterr().out
+    assert launcher.main(["--base", "HEAD", "--strict-tests", "backend"]) == 1  # accepté, sans effet
+    capsys.readouterr()
+    assert launcher.main(["--base", "HEAD", "--lenient-tests", "backend"]) == 0
+    assert "[OK      ] tests gelés" in capsys.readouterr().out
+
+
+def sh_commit(proj):
+    for cmd in (("add", "-A"), ("commit", "-qm", "gel")):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *cmd], cwd=proj, check=True)
+
+
+def test_author_plan_checks_red_tests_and_not_the_suite(proj, capsys, monkeypatch):
+    monkeypatch.setenv(
+        "AGENTIK_BACKEND_TESTFILE_CMD",
+        f"{sys.executable} -m pytest -q -p no:cacheprovider --junitxml={{out}}/report.xml {{file}}",
+    )
+    proj.tests(rc=1)  # suite rouge : normal avant l'implémentation, et pas lancée ici
+    (proj / "backend/tests/test_new.py").write_text("def test_wanted():\n    assert 1 == 2\n")
+    assert launcher.main(["--base", "HEAD", "--author", "all"]) == 0
+    out = capsys.readouterr().out
+    assert "[OK      ] tests rouges" in out and "[OK      ] désactivations" in out and "VERT : 2/2" in out
+    assert "tests+couverture" not in out and not (proj.parent / "runs.log").exists()
+
+    (proj / "backend/tests/test_new.py").write_text("def test_wanted():\n    assert 1 == 1  # noqa\n")
+    assert launcher.main(["--base", "HEAD", "--author", "all"]) == 1
+    out = capsys.readouterr().out
+    assert "[KO      ] tests rouges" in out and "déjà vert" in out and "[KO      ] désactivations" in out
