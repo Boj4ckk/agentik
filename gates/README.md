@@ -29,7 +29,7 @@ littérales seulement, un gabarit `{{ … }}` est une erreur). L'environnement l
 | `AGENTIK_RADON_CMD`, `AGENTIK_JSCPD_CMD`, `AGENTIK_MUTMUT_CMD`, `AGENTIK_STRYKER_CMD` | voir §3 | outils de mesure |
 | `AGENTIK_TEST_TIMEOUT`, `AGENTIK_MUTATION_TIMEOUT` | 1800 s | délais |
 | `AGENTIK_MUTATION_TESTS`, `AGENTIK_MUTATION_ALSO_COPY` | `tests`, aucun | mutation backend |
-| `AGENTIK_MAX_BLOCKS` | 3 | refus consécutifs du hook de fin de tour avant de laisser l'agent s'arrêter |
+| `AGENTIK_MAX_BLOCKS` | 3 | refus consécutifs des gates de fin de tour (les deux hooks ensemble) avant de laisser passer l'agent ; 3 au plus devant la remise du rapport |
 | `AGENTIK_SECRET_ALLOW`, `AGENTIK_SECRET_ALLOW_JWT_ISS` | aucun | exceptions du détecteur de secrets |
 | `AGENTIK_ROLES` | les cinq agents | `agent=rôle,…` (rôles : `dev`, `qa`, `func`, `eval`) |
 | `AGENTIK_BASE`, `AGENTIK_FREEZE`, `AGENTIK_ROOT`, `AGENTIK_TMPDIR` | déduits de git / du système | par invocation ; `ROOT` et l'état des hooks ne se lisent que dans l'environnement. N'exporte pas `AGENTIK_ROOT` dans la session Claude Code. |
@@ -78,10 +78,43 @@ et 3.15.
 |---|---|---|
 | avant écriture, lecture ou commande | `guard.py --role dev\|qa\|func\|eval` (code 2 = refus) | tous |
 | après écriture | `lint.py` (`--no-types` pour `qa-author`) | `dev-*`, `qa-author` |
-| fin de tour | `run.py --hook backend\|frontend` ; `run.py --hook --author all` | `dev-*` ; `qa-author` |
+| avant la remise du rapport (`PreToolUse` filtré sur `SubagentHandback`) | `run.py --hook backend\|frontend` ; `run.py --hook --author all` | `dev-*` ; `qa-author` |
+| à l'arrêt (`Stop`, devenu `SubagentStop`) | la même commande | `dev-*` ; `qa-author` |
 
 La racine jugée est le dépôt git du fichier écrit (le worktree de la tâche), pas le
 dossier courant de la session.
+
+**Deux hooks, un plan.** Un sous-agent en arrière-plan rend son rapport par l'outil
+`SubagentHandback` puis s'arrête : un refus à l'arrêt arriverait après le rapport.
+Les gates tournent donc d'abord devant cet appel, et `run.py --hook` répond dans le
+protocole de l'événement reçu (`hook_event_name`) :
+
+| Événement | Rouge | Vert |
+|---|---|---|
+| `PreToolUse` | code 2, message sur stderr : le rapport est retenu, l'agent lit le message | code 0, aucune sortie |
+| `Stop` / `SubagentStop` | code 0, `{"decision": "block", "reason": …}` sur stdout | code 0, aucune sortie |
+
+Le hook d'arrêt reste : il sert à l'agent qui s'arrête sans avoir remis de rapport,
+ou qui tourne au premier plan.
+
+**Une limite de refus, commune aux deux.** Le compteur est par agent (session +
+agent) : `AGENTIK_MAX_BLOCKS` refus consécutifs en tout, puis le hook laisse passer et
+le verdict reste rouge. Rien ne peut accompagner un rapport qu'on laisse passer (ce
+qu'un hook `PreToolUse` ajoute arrive avec le résultat de l'outil, et l'agent est clos
+dès cet appel) : c'est le dernier refus qui demande à l'agent d'écrire dans son
+rapport ce qui reste rouge. Claude Code ne redemande un rapport que trois fois, puis
+clôt l'agent sans rapport : devant la remise, la limite est donc 3 au plus. Une fois
+levée, elle le reste tant que l'arbre ne change pas (l'arrêt qui suit ne relance rien).
+
+**Rien n'est relancé quand rien n'a changé.** `cache.py` calcule une empreinte de
+l'état mesuré : racine, plan, base, gel, `HEAD`, sortie de `git status` et contenu de
+chaque fichier modifié ou non suivi, configuration effective, code des gates. Si elle
+est celle d'une exécution VERTE du même agent datant de moins de 15 minutes, le hook
+répond vert sans rien lancer. Un rouge ou une erreur ne sont jamais mémorisés ; dans
+le doute (git en échec, dossier non listable, plus de 32 Mo à lire) il n'y a pas
+d'empreinte et les gates tournent. L'empreinte ne voit pas les fichiers ignorés par
+git (dépendances, `.env`). Lancé à la main, `run.py` ignore cette mémoire, sauf
+`--cache` ; `--no-cache` la coupe en mode hook.
 
 ## 5. Lancer à la main
 
@@ -91,11 +124,15 @@ Depuis la racine du projet ou du worktree à mesurer :
 G=~/.claude/agentik/gates ; alias py='uv run --no-project --python ">=3.11"'
 py $G/run.py backend                       # fin de tour d'un dev : backend | frontend | all
 py $G/run.py --author all                  # fin de tour de qa-author : tests collectés et rouges
+py $G/run.py --describe backend            # les contrôles d'un agent, seuils du projet compris,
+py $G/run.py --describe --author all       #   à coller dans son message (rien n'est lancé)
 py $G/gate_mutation.py backend             # étage 3
 py $G/gate_gm.py --freeze <commit>         # une gate seule ; chacune accepte --help
 py $G/run.py --base <commit> --freeze <commit> --always-project all
 echo '{"cwd":"'$PWD'","tool_name":"Bash","tool_input":{"command":"git push"}}' \
   | py $G/guard.py --role dev ; echo $?        # rejouer un hook : 2 = refus
+echo '{"cwd":"'$PWD'","hook_event_name":"PreToolUse","tool_name":"SubagentHandback","session_id":"s","agent_id":"a"}' \
+  | py $G/run.py --hook backend ; echo $?      # la remise d'un rapport : 2 = retenu
 ```
 
 Codes de sortie : `run.py` 0 = vert, 1 = bloqué ; une gate 0 = OK, 1 = KO, 2 = n'a
