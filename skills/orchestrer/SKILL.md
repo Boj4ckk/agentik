@@ -49,7 +49,10 @@ tout ce dont il a besoin, rien de plus. Il contient :
   pas les volumes, demande à l'utilisateur plutôt que d'en supposer.
 - **Les signaux retenus** (voir §5) et pourquoi tu en écartes certains.
 
-Vérifie que le projet a un `architecture.json`. Sinon, arrête et dis-le à l'utilisateur.
+Vérifie que le projet a un `architecture.json` et un `agentik.toml` (la configuration
+des gates : dossiers, motifs de tests, seuils, commandes). Sinon, arrête et dis-le à
+l'utilisateur. Ces deux fichiers et `mise.toml` ne sont modifiés que par toi, sur
+décision de l'utilisateur : le garde les refuse aux agents.
 
 ### Git : un worktree par tâche, toi seul commites
 
@@ -59,7 +62,7 @@ branche principale, même si le dépôt te laisse faire. Avant de lancer le prem
 
 ```bash
 WT="$(git rev-parse --show-toplevel)-wt/<tâche>"       # dossier voisin du dépôt
-git worktree add --no-track -b <tâche> "$WT" <branche principale>   # celle d'AGENTIK_MAIN_BRANCH
+git worktree add --no-track -b <tâche> "$WT" <branche principale>   # `main_branch` d'agentik.toml
 cd "$WT" && mise trust
 mise run worktree:init          # si le projet a cette tâche (`mise tasks`)
 TMP="$(mktemp -d)"              # dossier temporaire de la tâche, hors du dépôt

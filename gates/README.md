@@ -4,38 +4,93 @@ Ce qu'un projet fournit pour être piloté par les agents d'agentik, ce qu'agent
 apporte, et comment lancer les gates à la main. Le détail de chaque gate est dans
 l'en-tête de son fichier.
 
-## 1. La configuration : variables `AGENTIK_*`
+## 1. La configuration : `agentik.toml`
 
-Lues par `config.py` dans l'environnement, puis, pour celles qui y manquent, dans la
-section `[env]` du `mise.toml` à la racine du projet (lu sans lancer mise : valeurs
-littérales seulement, un gabarit `{{ … }}` est une erreur). L'environnement l'emporte.
+Un fichier `agentik.toml` à la racine du projet, lu par `config.py` avec `tomllib`,
+sans mise. Il est validé en entier : une clé inconnue ou d'un mauvais type fait
+échouer la gate en nommant la clé. Exemple complet (seules `dir`, `tests` et
+`main_branch` sont requises ; les autres valeurs montrées sont les défauts ou des
+exemples) :
 
-| Variable | Défaut | Rôle |
-|---|---|---|
-| `AGENTIK_BACKEND_DIR`, `AGENTIK_FRONTEND_DIR` | aucun — **requis** par voie | dossier de la voie, relatif à la racine |
-| `AGENTIK_BACKEND_SRC`, `AGENTIK_FRONTEND_SRC` | `src` | sources, relatif à la voie |
-| `AGENTIK_BACKEND_TESTS`, `AGENTIK_FRONTEND_TESTS` | aucun — **requis** | motifs glob des fichiers de test, relatifs à la racine, séparés par des virgules |
-| `AGENTIK_MAIN_BRANCH` | aucun — **requis** (sinon `--base`) | branche principale ; la base est son point de divergence avec `HEAD` |
-| `AGENTIK_ARCHITECTURE` | `architecture.json`, puis `architecture/architecture.json` | règles de couches |
-| `AGENTIK_CSS_TOKEN_FILES`, `AGENTIK_CSS_PREFIXES` | aucun (gate CSS inactive) | fichiers de variables CSS ; `famille=préfixe,…` |
-| `AGENTIK_SEUIL_COMPLEXITE` / `_CRAP` / `_COUVERTURE` / `_DUPLICATION` / `_MUTATION` | 10 / 30 / 70 / 0 / 50 | seuils |
-| `AGENTIK_BACKEND_TEST_CMD` | `uv run --no-sync pytest --cov={src} --cov-report=json:{out}/coverage.json` | suite + couverture, une fois |
-| `AGENTIK_FRONTEND_TEST_CMD` | `{dir}/node_modules/.bin/vitest run --coverage --coverage.reporter=lcov --coverage.reportsDirectory={out}` | idem |
-| `AGENTIK_BACKEND_TESTFILE_CMD` | `uv run --no-sync pytest -q -p no:cacheprovider --junitxml={out}/report.xml {file}` | un fichier de test (tests rouges) |
-| `AGENTIK_FRONTEND_TESTFILE_CMD` | `{dir}/node_modules/.bin/vitest run --reporter=json --outputFile={out}/report.json {file}` | idem |
-| `AGENTIK_RUFF_CMD` | `uv run --no-sync ruff check --no-fix --quiet {file}` | après écriture, Python |
-| `AGENTIK_BASEDPYRIGHT_CMD` | `uv run --no-sync basedpyright {file}` | après écriture, Python |
-| `AGENTIK_ESLINT_CMD` | `{dir}/node_modules/.bin/eslint {file}` | après écriture, TypeScript |
-| `AGENTIK_RADON_CMD`, `AGENTIK_JSCPD_CMD`, `AGENTIK_MUTMUT_CMD`, `AGENTIK_STRYKER_CMD` | voir §3 | outils de mesure |
-| `AGENTIK_TEST_TIMEOUT`, `AGENTIK_MUTATION_TIMEOUT` | 1800 s | délais |
-| `AGENTIK_MUTATION_TESTS`, `AGENTIK_MUTATION_ALSO_COPY` | `tests`, aucun | mutation backend |
-| `AGENTIK_MAX_BLOCKS` | 3 | refus consécutifs des gates de fin de tour (les deux hooks ensemble) avant de laisser passer l'agent ; 3 au plus devant la remise du rapport |
-| `AGENTIK_SECRET_ALLOW`, `AGENTIK_SECRET_ALLOW_JWT_ISS` | aucun | exceptions du détecteur de secrets |
-| `AGENTIK_ROLES` | les cinq agents | `agent=rôle,…` (rôles : `dev`, `qa`, `func`, `eval`) |
-| `AGENTIK_BASE`, `AGENTIK_FREEZE`, `AGENTIK_ROOT`, `AGENTIK_TMPDIR` | déduits de git / du système | par invocation ; `ROOT` et l'état des hooks ne se lisent que dans l'environnement. N'exporte pas `AGENTIK_ROOT` dans la session Claude Code. |
+```toml
+# Les clés du premier niveau se placent avant la première table.
+main_branch = "main"          # requis (sinon --base) : la base est son point de divergence avec HEAD
+architecture = "architecture.json"   # défaut : architecture.json, puis architecture/architecture.json
+max_blocks = 3                # refus consécutifs des gates de fin de tour, les deux hooks ensemble
+test_timeout = 1800           # s, pour une suite de tests
 
-Jokers des commandes : `{dir}` dossier de la voie (absolu), `{src}` sources, `{out}`
-dossier de sortie, `{file}` fichier visé. Elles se lancent depuis le dossier de la voie.
+[roles]                       # agent = rôle (dev, qa, func, eval) ; défaut : les cinq agents d'agentik
+mon-agent-python = "dev"
+
+[backend]                     # la table active la voie ; [frontend] a les mêmes clés
+dir = "backend"               # requis : dossier de la voie, relatif à la racine
+src = "src"                   # sources, relatif à dir
+tests = ["backend/tests/**"]  # requis : motifs glob des fichiers de test, relatifs à la racine
+
+[frontend]
+dir = "frontend"
+tests = ["frontend/src/**/*.test.*", "frontend/src/test/**"]
+
+[css]                         # sans token_files, la gate CSS est inactive
+token_files = ["frontend/src/tokens.css"]         # fichiers qui DÉFINISSENT les variables
+prefixes = { space = "--space-", z = "--z-" }     # familles : space, z, radius, size, color, transition
+
+[secrets]                     # exceptions du détecteur de secrets : des valeurs PUBLIQUES seulement
+allow = ["cle-de-demonstration-publique"]
+allow_jwt_issuers = ["supabase-demo"]
+
+[thresholds]
+complexity = 10               # complexité cyclomatique d'une fonction nouvelle
+crap = 30                     # risque d'une fonction nouvelle
+coverage = 70                 # % des lignes ajoutées, par fichier
+duplication = 0               # blocs dupliqués nouveaux tolérés
+mutation = 50                 # % de mutants tués (étage 3)
+
+[mutation]
+tests = "tests"               # backend : tests lancés contre les mutants, relatif au backend
+also_copy = ["fonts"]         # backend : dossiers de données que ces tests lisent
+timeout = 1800                # s
+
+[commands]                    # jokers : {dir} voie (absolu), {src} sources, {out} sortie, {file} fichier visé
+backend_test = "uv run --no-sync pytest --cov={src} --cov-report=json:{out}/coverage.json"
+frontend_test = "{dir}/node_modules/.bin/vitest run --coverage --coverage.reporter=lcov --coverage.reportsDirectory={out}"
+backend_testfile = "uv run --no-sync pytest -q -p no:cacheprovider --junitxml={out}/report.xml {file}"
+frontend_testfile = "{dir}/node_modules/.bin/vitest run --reporter=json --outputFile={out}/report.json {file}"
+ruff = "uv run --no-sync ruff check --no-fix --quiet {file}"      # après écriture, Python
+basedpyright = "uv run --no-sync basedpyright {file}"             # après écriture, Python
+eslint = "{dir}/node_modules/.bin/eslint {file}"                  # après écriture, TypeScript
+# radon, jscpd, mutmut, stryker : outils de mesure, défauts au §3
+```
+
+Les commandes se lancent depuis le dossier de la voie.
+
+**Surcharge ponctuelle.** Chaque clé garde sa variable d'environnement `AGENTIK_*`,
+prioritaire sur le fichier, pour un essai ou pour les tests des gates ; ce n'est pas
+la configuration d'un projet. Une liste s'y écrit séparée par des virgules, une table
+`clé=valeur,…`.
+
+| Clé d'`agentik.toml` | Variable de surcharge |
+|---|---|
+| `main_branch`, `architecture`, `max_blocks`, `test_timeout` | `AGENTIK_MAIN_BRANCH`, `AGENTIK_ARCHITECTURE`, `AGENTIK_MAX_BLOCKS`, `AGENTIK_TEST_TIMEOUT` |
+| `[roles]` | `AGENTIK_ROLES` |
+| `backend.dir` / `.src` / `.tests` | `AGENTIK_BACKEND_DIR` / `_SRC` / `_TESTS` |
+| `frontend.dir` / `.src` / `.tests` | `AGENTIK_FRONTEND_DIR` / `_SRC` / `_TESTS` |
+| `css.token_files`, `css.prefixes` | `AGENTIK_CSS_TOKEN_FILES`, `AGENTIK_CSS_PREFIXES` |
+| `secrets.allow`, `secrets.allow_jwt_issuers` | `AGENTIK_SECRET_ALLOW`, `AGENTIK_SECRET_ALLOW_JWT_ISS` |
+| `thresholds.complexity` / `.crap` / `.coverage` / `.duplication` / `.mutation` | `AGENTIK_SEUIL_COMPLEXITE` / `_CRAP` / `_COUVERTURE` / `_DUPLICATION` / `_MUTATION` |
+| `mutation.tests` / `.also_copy` / `.timeout` | `AGENTIK_MUTATION_TESTS` / `_ALSO_COPY` / `_TIMEOUT` |
+| `commands.<nom>` | `AGENTIK_<NOM>_CMD` (`commands.backend_test` → `AGENTIK_BACKEND_TEST_CMD`) |
+| aucune : par invocation, environnement seulement | `AGENTIK_ROOT`, `AGENTIK_BASE`, `AGENTIK_FREEZE`, `AGENTIK_TMPDIR`. N'exporte pas `AGENTIK_ROOT` dans la session Claude Code. |
+
+**Plus rien dans `mise.toml`.** Les gates ne lisent plus sa section `[env]` (elle
+injectait ces valeurs dans toutes les commandes lancées par mise). Un `mise.toml` qui
+porte encore des `AGENTIK_*` sans `agentik.toml` à côté fait échouer les gates avec un
+message qui demande de migrer. `mise.toml` ne garde que les tâches (§2).
+
+**Qui la modifie.** L'orchestrateur ou un humain. Le garde refuse à tout sous-agent
+d'écrire `agentik.toml`, `architecture.json` (ou le fichier nommé par `architecture`)
+et `mise.toml` : il pourrait y baisser un seuil, autoriser une couche ou affaiblir une
+tâche.
 
 ## 2. Ce que le projet fournit
 
@@ -76,13 +131,19 @@ et 3.15.
 
 | Moment | Script | Agents |
 |---|---|---|
-| avant écriture, lecture ou commande | `guard.py --role dev\|qa\|func\|eval` (code 2 = refus) | tous |
+| avant écriture, lecture ou commande | `guard.py --role dev\|qa\|func\|eval` (code 2 = refus) ; il protège aussi la configuration (§1) | tous |
 | après écriture | `lint.py` (`--no-types` pour `qa-author`) | `dev-*`, `qa-author` |
 | avant la remise du rapport (`PreToolUse` filtré sur `SubagentHandback`) | `run.py --hook backend\|frontend` ; `run.py --hook --author all` | `dev-*` ; `qa-author` |
 | à l'arrêt (`Stop`, devenu `SubagentStop`) | la même commande | `dev-*` ; `qa-author` |
 
 La racine jugée est le dépôt git du fichier écrit (le worktree de la tâche), pas le
-dossier courant de la session.
+dossier courant de la session : le garde la note à chaque écriture acceptée. Un
+sous-agent pour qui rien n'est noté n'a rien écrit par ses outils d'écriture (il
+s'arrête tôt pour poser une question ou signaler un blocage) : les hooks de fin de
+tour ne mesurent rien et le laissent passer, sans compter de refus. Le repli sur le
+dossier courant ne vaut que pour la session principale et pour `run.py` lancé à la
+main. Angle mort assumé : un sous-agent qui n'écrirait que par des commandes shell
+n'est pas jugé par ces hooks ; l'orchestrateur relance `run.py` lui-même.
 
 **Deux hooks, un plan.** Un sous-agent en arrière-plan rend son rapport par l'outil
 `SubagentHandback` puis s'arrête : un refus à l'arrêt arriverait après le rapport.
@@ -98,7 +159,7 @@ Le hook d'arrêt reste : il sert à l'agent qui s'arrête sans avoir remis de ra
 ou qui tourne au premier plan.
 
 **Une limite de refus, commune aux deux.** Le compteur est par agent (session +
-agent) : `AGENTIK_MAX_BLOCKS` refus consécutifs en tout, puis le hook laisse passer et
+agent) : `max_blocks` refus consécutifs en tout, puis le hook laisse passer et
 le verdict reste rouge. Rien ne peut accompagner un rapport qu'on laisse passer (ce
 qu'un hook `PreToolUse` ajoute arrive avec le résultat de l'outil, et l'agent est clos
 dès cet appel) : c'est le dernier refus qui demande à l'agent d'écrire dans son
@@ -108,7 +169,8 @@ levée, elle le reste tant que l'arbre ne change pas (l'arrêt qui suit ne relan
 
 **Rien n'est relancé quand rien n'a changé.** `cache.py` calcule une empreinte de
 l'état mesuré : racine, plan, base, gel, `HEAD`, sortie de `git status` et contenu de
-chaque fichier modifié ou non suivi, configuration effective, code des gates. Si elle
+chaque fichier modifié ou non suivi, configuration effective et contenu
+d'`agentik.toml`, code des gates. Si elle
 est celle d'une exécution VERTE du même agent datant de moins de 15 minutes, le hook
 répond vert sans rien lancer. Un rouge ou une erreur ne sont jamais mémorisés ; dans
 le doute (git en échec, dossier non listable, plus de 32 Mo à lire) il n'y a pas
