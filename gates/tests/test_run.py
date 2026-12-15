@@ -1,5 +1,6 @@
 """Contrôle de run.py : gates en parallèle, tests lancés une fois par côté, tâche
-facultative du projet (`mise run gates:<voie>`), mode hook.
+facultative du projet (`mise run gates:<voie>`), mode hook (les deux protocoles,
+compteur de refus commun, mémoire du vert).
 
 Dépôt jetable, fausse commande de test qui compte ses lancements. git, radon et
 jscpd (s'il est joignable) sont réels ; les tests `mise` sont sautés sans mise.
@@ -224,6 +225,151 @@ def test_hook_measures_the_tree_the_agent_wrote_in_not_cwd(proj, monkeypatch):
     out = json.loads(hook(proj).stdout)
     assert out["decision"] == "block" and f"arbre mesuré : {wt}" in out["reason"]
     assert "backend/src/services/x.py:2" in out["reason"]
+
+
+# ── hook PreToolUse sur SubagentHandback : avant la remise du rapport ────────
+
+RED = "def f(x):\n    return x  # noqa\n"
+
+
+def handback(proj, **extra):
+    return hook(proj, hook_event_name="PreToolUse", tool_name="SubagentHandback",
+                tool_input={"message": "rapport"}, **extra)
+
+
+def test_handback_green_passes_silently(proj):
+    r = handback(proj)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+
+
+def test_handback_red_is_held_back_with_exit_2_and_the_reason_on_stderr(proj):
+    (proj / "backend/src/services/x.py").write_text(RED)
+    r = handback(proj)
+    assert r.returncode == 2 and r.stdout == ""
+    assert "Rapport retenu" in r.stderr and "désactivations" in r.stderr
+    assert "Refus 1/3" in r.stderr and "rends ton rapport à nouveau" in r.stderr
+    assert "dernière retenue" not in r.stderr
+
+
+def test_handback_that_cannot_run_is_held_back_too(proj, monkeypatch):
+    monkeypatch.delenv("AGENTIK_BACKEND_DIR")
+    r = handback(proj)
+    assert r.returncode == 2 and "AGENTIK_BACKEND_DIR" in r.stderr
+
+
+def test_the_refusal_count_is_shared_by_both_hooks(proj):
+    """Stop, remise, Stop : trois refus EN TOUT, puis le rapport passe. L'arrêt
+    qui suit ne relance rien et ne refuse pas : l'arbre n'a pas changé."""
+    (proj / "backend/src/services/x.py").write_text(RED)
+    assert "Refus 1/3" in json.loads(hook(proj).stdout)["reason"]
+    second = handback(proj)
+    assert second.returncode == 2 and "Refus 2/3" in second.stderr
+    third = json.loads(hook(proj).stdout)
+    assert "Refus 3/3" in third["reason"] and "dernier refus" in third["reason"]
+    passed = handback(proj)
+    assert passed.returncode == 0 and passed.stderr == ""
+    assert "son rapport est transmis" in json.loads(passed.stdout)["systemMessage"]
+    runs = proj.runs()
+    after = hook(proj)  # SubagentStop juste après la remise
+    assert after.returncode == 0 and "decision" not in json.loads(after.stdout)
+    assert proj.runs() == runs
+    assert handback(proj, agent_id="a2").returncode == 2  # un autre agent a son compteur
+
+
+def test_the_last_handback_refusal_asks_for_the_red_gates_in_the_report(proj):
+    (proj / "backend/src/services/x.py").write_text(RED)
+    errs = [handback(proj).stderr for _ in range(3)]
+    assert "dernière retenue" not in errs[1] and "Refus 3/3" in errs[2]
+    assert "dernière retenue" in errs[2] and "quelles gates restent rouges et pourquoi" in errs[2]
+    assert handback(proj).returncode == 0
+
+
+def test_handback_is_never_held_back_more_than_three_times(proj, monkeypatch):
+    """Claude Code ne redemande le rapport que trois fois : au-delà l'agent
+    finirait sans rapport, quelle que soit AGENTIK_MAX_BLOCKS."""
+    monkeypatch.setenv("AGENTIK_MAX_BLOCKS", "5")
+    (proj / "backend/src/services/x.py").write_text(RED)
+    assert [handback(proj).returncode for _ in range(4)] == [2, 2, 2, 0]
+
+
+def test_after_the_release_a_changed_tree_starts_a_new_cycle(proj, monkeypatch):
+    monkeypatch.setenv("AGENTIK_MAX_BLOCKS", "1")
+    (proj / "backend/src/services/x.py").write_text(RED)
+    assert [handback(proj).returncode for _ in range(3)] == [2, 0, 0]
+    (proj / "backend/src/services/x.py").write_text(RED + "# encore\n")
+    again = handback(proj)
+    assert again.returncode == 2 and "Refus 1/1" in again.stderr
+
+
+# ── mémoire du vert : ne rien relancer quand rien n'a changé ─────────────────
+
+
+def test_green_is_reused_by_the_next_hook_of_the_same_agent(proj):
+    assert handback(proj).returncode == 0 and proj.runs() == 1
+    r = hook(proj)  # SubagentStop juste après
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "") and proj.runs() == 1
+    assert hook(proj, agent_id="a2").stdout == "" and proj.runs() == 2  # mémoire par agent
+
+
+def test_red_is_never_reused(proj):
+    (proj / "backend/src/services/x.py").write_text(RED)
+    assert handback(proj).returncode == 2 and handback(proj).returncode == 2
+    assert proj.runs() == 2
+
+
+def test_a_launcher_error_is_never_reused(proj, monkeypatch):
+    monkeypatch.setenv("AGENTIK_JSCPD_CMD", "jscpd-qui-n-existe-pas")
+    assert handback(proj).returncode == 2 and handback(proj).returncode == 2
+    assert proj.runs() == 2
+
+
+def test_a_manual_run_ignores_the_memory_unless_asked(proj, capsys):
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    assert proj.runs() == 2  # l'orchestrateur mesure pour de bon
+    assert launcher.main(["--base", "HEAD", "--cache", "backend"]) == 0
+    capsys.readouterr()
+    assert launcher.main(["--base", "HEAD", "--cache", "backend"]) == 0
+    assert proj.runs() == 3 and "gates non relancées" in capsys.readouterr().out
+
+
+def test_no_cache_turns_the_memory_off_in_hook_mode(proj):
+    for _ in range(2):
+        ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "a1"}
+        subprocess.run([sys.executable, str(RUN), "--hook", "--no-cache", "--base", "HEAD", "backend"],
+                       input=json.dumps(ev), capture_output=True, text=True, check=True)
+    assert proj.runs() == 2
+
+
+@pytest.mark.parametrize("change", ["suivi", "non suivi", "configuration", "commit", "plan"])
+def test_the_memory_is_invalidated_by(proj, monkeypatch, change):
+    assert hook(proj).stdout == "" and hook(proj).stdout == "" and proj.runs() == 1
+    extra = []
+    if change == "suivi":
+        (proj / "front/src/utils/a.ts").write_text("export const a = 2\n")
+    elif change == "non suivi":
+        (proj / "notes.txt").write_text("nouveau\n")
+    elif change == "configuration":
+        monkeypatch.setenv("AGENTIK_SEUIL_COMPLEXITE", "9")
+    elif change == "commit":
+        (proj / "front/src/utils/a.ts").write_text("export const a = 2\n")
+        assert hook(proj).stdout == "" and proj.runs() == 2
+        sh_commit(proj)  # même contenu, mais HEAD a bougé
+        assert hook(proj).stdout == "" and proj.runs() == 3
+        return
+    else:
+        extra = ["--lenient-tests"]
+    ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "a1"}
+    r = subprocess.run([sys.executable, str(RUN), "--hook", *extra, "--base", "HEAD", "backend"],
+                       input=json.dumps(ev), capture_output=True, text=True)
+    assert r.stdout == "" and proj.runs() == 2
+
+
+def test_an_untracked_file_edited_again_invalidates_the_memory(proj):
+    (proj / "notes.txt").write_text("un\n")
+    assert hook(proj).stdout == "" and proj.runs() == 1
+    (proj / "notes.txt").write_text("deux\n")  # `git status` rend la même sortie : seul le contenu diffère
+    assert hook(proj).stdout == "" and proj.runs() == 2
 
 
 # ── options des tests gelés et plan de l'auteur de tests ─────────────────────

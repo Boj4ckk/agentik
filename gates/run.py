@@ -24,29 +24,60 @@ comme un échec.
 
 Usage :
   python3 run.py [--base <commit>] [--freeze <commit>] [--lenient-tests]
-                 [--always-project] [--author] backend|frontend|all
+                 [--always-project] [--author] [--cache] backend|frontend|all
                                                                 (depuis le projet)
   exit 0 = tout est vert, 1 = au moins une gate bloque
   (`--strict-tests` est accepté et sans effet : le mode strict est le défaut.)
 
-Mode hook (`--hook`) : pour un hook `Stop` / `SubagentStop` de Claude Code. Lit
-l'événement JSON sur stdin (`cwd`, `session_id`, `agent_id`) et, pour bloquer,
-écrit `{"decision": "block", "reason": …}` sur stdout en sortant en 0 — pas le
-code 2 : sur ces événements Claude Code prend un code 2 dont le message contient
-« No such file » pour un script manquant et ne bloque pas, or la sortie d'une
-gate peut contenir ces mots.
+  python3 run.py --describe [--author] backend|frontend|all
+  imprime les contrôles d'un agent avec les seuils du projet (describe.py) :
+  le bloc que l'orchestrateur colle dans le message de l'agent qu'il lance.
+
+Mode hook (`--hook`) : lit l'événement JSON sur stdin (`hook_event_name`, `cwd`,
+`session_id`, `agent_id`) et répond dans le protocole de l'événement
+(https://code.claude.com/docs/en/hooks.md, vérifié le 2026-12-15). Le même plan
+est branché sur DEUX hooks de chaque agent :
+
+  `PreToolUse` filtré sur `SubagentHandback` — AVANT la remise du rapport. Un
+    sous-agent en arrière-plan rend son rapport par cet appel d'outil puis
+    s'arrête : un refus à l'arrêt arriverait après le rapport. Rouge : code 2 et
+    message sur stderr, le rapport est retenu et l'agent lit le message. Vert :
+    code 0, aucune sortie.
+  `Stop` / `SubagentStop` — pour l'agent qui s'arrête sans avoir remis de
+    rapport, ou qui tourne au premier plan. Rouge : `{"decision": "block",
+    "reason": …}` sur stdout, code 0 — pas le code 2 : sur ces événements Claude
+    Code prend un code 2 dont le message contient « No such file » pour un
+    script manquant et ne bloque pas, or la sortie d'une gate peut contenir ces
+    mots. Vert : aucune sortie.
 
   Racine : le dépôt où l'agent a écrit (noté par guard.py), sinon celui de
   `cwd`. Un sous-agent garde le `cwd` de la session alors qu'il travaille dans
   le worktree de la tâche : mesurer `cwd` rendrait un verdict vert sur un arbre
   que personne n'a touché.
 
-  Limite de boucle : après AGENTIK_MAX_BLOCKS refus consécutifs (défaut 3) du
-  même agent, le hook le laisse s'arrêter, que les gates soient rouges ou
-  qu'elles n'aient pas pu tourner : un agent qui ne peut pas corriger (outil
-  absent, test faux, décision manquante) tournerait sinon sans fin. Le verdict
-  RESTE rouge pour qui relance `run.py` ; c'est à l'orchestrateur de chercher
-  la cause avant de relancer autrement.
+  Limite de boucle : UN compteur par agent (session + agent), commun aux deux
+  hooks. Après AGENTIK_MAX_BLOCKS refus consécutifs (défaut 3), le hook laisse
+  passer, que les gates soient rouges ou qu'elles n'aient pas pu tourner : un
+  agent qui ne peut pas corriger (outil absent, test faux, décision manquante)
+  tournerait sinon sans fin. Le verdict RESTE rouge pour qui relance `run.py` ;
+  c'est à l'orchestrateur de chercher la cause avant de relancer autrement.
+    - Aucun message ne peut accompagner un rapport qu'on laisse passer : le
+      contexte ajouté par un hook `PreToolUse` arrive avec le résultat de
+      l'outil, et l'agent est clos dès cet appel. C'est donc le DERNIER refus
+      qui demande à l'agent d'écrire dans son rapport ce qui reste rouge.
+    - Claude Code lui-même ne redemande son rapport à un sous-agent que trois
+      fois ; si le hook refuse encore, l'agent finit SANS rapport. Devant
+      `SubagentHandback` la limite est donc min(AGENTIK_MAX_BLOCKS, 3).
+    - Une fois la limite levée, elle le reste tant que l'arbre ne change pas :
+      l'arrêt qui suit la remise du rapport ne relance rien et ne refuse pas.
+      Si l'agent reprend et modifie l'arbre, un nouveau cycle de refus commence.
+
+  Mémoire du vert (cache.py) : si l'état mesuré (commits, contenu de tout ce
+  qui diffère de la base, configuration) est celui d'une exécution VERTE récente
+  du même agent, du même plan et de la même racine, le hook répond vert sans
+  rien lancer. Un rouge ou une erreur ne sont jamais mémorisés. Hors mode hook
+  la mémoire est ignorée (l'orchestrateur mesure pour de bon), sauf `--cache` ;
+  `--no-cache` la coupe en mode hook.
 
   Délai : Claude Code coupe un hook de commande après 600 s par défaut, SANS
   rendre de décision. La déclaration du hook doit donc porter un `timeout`
@@ -64,6 +95,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
+import cache
+import describe
 from common import resolve_base, resolve_freeze
 from config import Config, GateError, load, state_file
 
@@ -196,33 +229,111 @@ def hook_root(ev: dict) -> str | None:
     return ev.get("cwd")
 
 
-def hook_output(ev: dict, blocked: bool, text: str, limit: int = 3) -> str:
-    """Sortie du hook Stop/SubagentStop : JSON `decision: block`, ou rien."""
+def _blocks(ev: dict) -> dict:
+    """État du compteur de refus : {"n": refus consécutifs, "released": limite
+    levée, "fp": empreinte de l'arbre au moment où elle l'a été}."""
+    try:
+        data = json.loads(state_file(ev, "blocks").read_text())
+    except (OSError, ValueError):
+        return {"n": 0}
+    if isinstance(data, int):  # ancien format : le nombre seul
+        return {"n": data}
+    return data if isinstance(data, dict) and isinstance(data.get("n"), int) else {"n": 0}
+
+
+def still_released(ev: dict, fp: str | None) -> bool:
+    """La limite a été levée pour cet agent et l'arbre n'a pas changé depuis :
+    quel que soit le verdict le hook laisserait passer, inutile de mesurer."""
+    st = _blocks(ev)
+    return bool(fp and st.get("released") and st.get("fp") == fp)
+
+
+def hook_decision(ev: dict, blocked: bool, fp: str | None, limit: int) -> tuple[str, int]:
+    """("pass" | "refuse" | "release", numéro du refus). Compteur commun aux deux
+    hooks d'un agent : même fichier d'état, quel que soit l'événement."""
     counter = state_file(ev, "blocks")
     if not blocked:
         counter.unlink(missing_ok=True)
-        return ""
-    try:
-        n = int(counter.read_text()) + 1
-    except (OSError, ValueError):
-        n = 1
+        return "pass", 0
+    st = _blocks(ev)
+    if st.get("released"):
+        if st.get("fp") == fp:  # rien n'a changé depuis la levée (ou indéterminable)
+            return "release", st["n"]
+        st = {"n": 0}  # l'agent a repris et modifié l'arbre : nouveau cycle
+    n = st["n"] + 1
     if n > limit:
-        counter.unlink(missing_ok=True)
-        return json.dumps({"systemMessage": f"gates toujours rouges après {limit} refus : l'agent est laissé libre de s'arrêter.\n{text}"})
-    counter.write_text(str(n))
+        counter.write_text(json.dumps({"n": n, "released": True, "fp": fp}))
+        return "release", n
+    counter.write_text(json.dumps({"n": n}))
+    return "refuse", n
+
+
+ADVICE = (
+    "Corrige la cause de chaque gate en échec. Si la cause ne dépend pas de toi (outil "
+    "absent, configuration, test gelé faux, décision manquante), ne tente pas de "
+    "contournement : décris le blocage dans ton rapport."
+)
+
+
+def hook_reply(ev: dict, blocked: bool, text: str, limit: int = 3, fp: str | None = None) -> tuple[int, str, str]:
+    """(code de sortie, stdout, stderr) dans le protocole de l'événement reçu."""
+    pre = ev.get("hook_event_name") == "PreToolUse"
+    if pre:
+        limit = min(limit, describe.HANDBACK_MAX)
+    verdict, n = hook_decision(ev, blocked, fp, limit)
+    if verdict == "pass":
+        return 0, "", ""
+    if verdict == "release":
+        # visible de l'utilisateur seulement : rien ne peut plus atteindre l'agent
+        what = "son rapport est transmis" if pre else "l'agent est laissé libre de s'arrêter"
+        return 0, json.dumps({"systemMessage": f"gates toujours rouges après {limit} refus : {what}.\n{text}"}), ""
+    if pre:
+        last = (
+            " C'est la dernière retenue : ton prochain rapport sera transmis tel quel. Si tu "
+            "ne peux pas corriger, écris-y quelles gates restent rouges et pourquoi."
+            if n == limit
+            else ""
+        )
+        return 2, "", (
+            f"Rapport retenu : les gates de fin de tour ne sont pas vertes.\n{text}\n\n"
+            f"Refus {n}/{limit}. {ADVICE} Puis rends ton rapport à nouveau.{last}\n"
+        )
     last = (
         " C'est le dernier refus : si tu ne peux pas corriger, arrête-toi et écris "
         "dans ton rapport quelles gates restent rouges et pourquoi."
         if n == limit
         else ""
     )
-    return json.dumps({
-        "decision": "block",
-        "reason": f"{text}\n\nRefus {n}/{limit}. Corrige la cause de chaque gate en échec. "
-        "Si la cause ne dépend pas de toi (outil absent, configuration, test gelé faux, "
-        "décision manquante), ne tente pas de contournement : décris le blocage dans "
-        f"ton rapport.{last}",
-    })
+    return 0, json.dumps({"decision": "block", "reason": f"{text}\n\nRefus {n}/{limit}. {ADVICE}{last}"}), ""
+
+
+def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str, str | None]:
+    """(bloqué, texte, empreinte de l'arbre)."""
+    lanes = sorted(cfg.lanes) if args.lane == "all" else [args.lane]
+    for lane in lanes:
+        cfg.lane(lane)
+    if not lanes:
+        raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
+    if args.describe:
+        return False, describe.text(cfg, lanes, args.author), None
+    base, freeze = resolve_base(cfg, args.base), resolve_freeze(cfg, args.freeze)
+    plan_key = f"{','.join(lanes)}|author={args.author}|lenient={args.lenient_tests}|project={args.always_project}"
+    use_cache = args.hook if args.cache is None else args.cache
+    fp = cache.fingerprint(cfg, plan_key, base, freeze)
+    head = f"arbre mesuré : {cfg.root}\n"
+    if use_cache and (at := cache.green_since(ev, cfg, plan_key, fp)):
+        when = time.strftime("%H:%M:%S", time.localtime(at))
+        return False, f"{head}VERT : état identique à l'exécution verte de {when}, gates non relancées", fp
+    if args.hook and still_released(ev, fp):
+        return True, f"{head}gates non relancées : arbre inchangé depuis la levée de la limite de refus", fp
+    start = time.monotonic()
+    results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.always_project, args.author)
+    text = head + report(results, notes, time.monotonic() - start, base, freeze)
+    blocked = any(r.code for r in results)
+    after = cache.fingerprint(cfg, plan_key, base, freeze)
+    if use_cache and not blocked and fp == after:
+        cache.store_green(ev, cfg, plan_key, fp)
+    return blocked, text, after
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -233,35 +344,38 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--strict-tests", action="store_true", help="sans effet : c'est le défaut")
     p.add_argument("--author", action="store_true", help="plan de l'auteur de tests : gate_red + gate_noqa")
     p.add_argument("--always-project", action="store_true")
-    p.add_argument("--hook", action="store_true", help="entrée/sortie d'un hook Stop de Claude Code")
+    p.add_argument("--hook", action="store_true", help="entrée/sortie d'un hook de Claude Code (PreToolUse ou Stop)")
+    p.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
+                   help="réutiliser un verdict VERT si rien n'a changé (défaut : en mode hook seulement)")
+    p.add_argument("--describe", action="store_true",
+                   help="imprimer les contrôles d'un agent avec les seuils du projet, sans rien lancer")
     p.add_argument("lane", choices=("backend", "frontend", "all"))
     args = p.parse_args(argv)
+    if args.describe and args.hook:
+        p.error("--describe et --hook s'excluent")
 
-    ev, limit = {}, 3
+    ev, limit, fp = {}, 3, None
+    # en mode hook, un plantage laisserait passer sans rien mesurer ni compter
+    errors = Exception if args.hook else (GateError, ValueError)
     try:
         if args.hook:
             ev = json.loads(sys.stdin.read() or "{}")
             if not isinstance(ev, dict):
+                ev = {}
                 raise ValueError("événement de hook illisible : un objet JSON est attendu")
         cfg = load(hook_root(ev) if args.hook else None)
         limit = int(cfg.number("MAX_BLOCKS", 3))
-        lanes = sorted(cfg.lanes) if args.lane == "all" else [args.lane]
-        for lane in lanes:
-            cfg.lane(lane)
-        if not lanes:
-            raise GateError("aucune voie configurée (AGENTIK_BACKEND_DIR / AGENTIK_FRONTEND_DIR)")
-        base, freeze = resolve_base(cfg, args.base), resolve_freeze(cfg, args.freeze)
-        start = time.monotonic()
-        results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.always_project, args.author)
-        text = f"arbre mesuré : {cfg.root}\n" + report(results, notes, time.monotonic() - start, base, freeze)
-        blocked = any(r.code for r in results)
-    except (GateError, ValueError) as e:
-        text, blocked = f"BLOQUÉ : le lanceur n'a pas pu tourner : {e}", True
+        blocked, text, fp = measure(args, ev, cfg)
+    except errors as e:
+        what = str(e) if isinstance(e, (GateError, ValueError)) else f"{type(e).__name__}: {e}"
+        text, blocked = f"BLOQUÉ : le lanceur n'a pas pu tourner : {what}", True
     if args.hook:
-        out = hook_output(ev if isinstance(ev, dict) else {}, blocked, text, limit)
+        code, out, err = hook_reply(ev, blocked, text, limit, fp)
         if out:
             print(out)
-        return 0
+        if err:
+            sys.stderr.write(err)
+        return code
     print(text)
     return 1 if blocked else 0
 
