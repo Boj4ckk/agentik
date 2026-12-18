@@ -61,21 +61,27 @@ scénario. Une étape impossible à jouer telle qu'elle est écrite rend le scé
 
 Ton seul outil de navigation est `playwright-cli`, par Bash. Lance chaque
 commande depuis le dossier temporaire de la tâche
-(`cd <dossier temporaire> && playwright-cli -s=<session> …`) : l'outil dépose ses
-instantanés dans le dossier courant, et ils n'ont rien à faire dans le dépôt.
+(`cd <dossier temporaire> && playwright-cli -s=<session> …`) : c'est le dossier où la session est OUVERTE qui reçoit ses instantanés automatiques, et le dossier courant qui reçoit un fichier nommé par `--filename=` ; aucun n'a sa place dans le dépôt, d'où la variable posée sur `open` ci-dessous.
 `<session>` est le nom que l'orchestrateur t'a donné pour ton emplacement ; ne
-l'omets jamais, une commande sans `-s=` parle au navigateur d'un autre agent.
+l'omets jamais, une commande sans `-s=` vise une session `default` qui n'est pas la tienne.
 
 ```bash
-playwright-cli -s=<session> open <url>        # ouvre le navigateur de ta session
+PLAYWRIGHT_MCP_OUTPUT_DIR=<dossier temporaire> playwright-cli -s=<session> open <url>   # ouvre le navigateur de ta session
 playwright-cli -s=<session> goto <url>
-playwright-cli -s=<session> snapshot          # l'état de la page, avec la référence de chaque élément
+playwright-cli -s=<session> snapshot          # l'arbre de la page, avec la référence de chaque élément ; --depth=N pour le limiter
+playwright-cli -s=<session> find "<texte>"    # sur une grande page, plutôt que tout l'arbre
 playwright-cli -s=<session> click <ref>       # aussi : fill <ref> <texte>, select, check, press <touche>
-playwright-cli -s=<session> console           # messages de la console
-playwright-cli -s=<session> requests          # requêtes émises ; request <n> pour le détail
+playwright-cli -s=<session> --raw eval "<expression>"   # lire une valeur seule : un texte, la valeur d'un champ
+playwright-cli -s=<session> console error     # erreurs de la console depuis la dernière navigation ; --all pour tout
+playwright-cli -s=<session> requests          # requêtes depuis la dernière navigation, hors ressources statiques ; request <n> (à partir de 1) pour le détail, --filter="<motif>"
 playwright-cli -s=<session> screenshot --filename=<fichier>
 playwright-cli -s=<session> close             # à la fin, toujours
 ```
+
+Après `open`, `goto` ou `click`, la sortie ne donne que le chemin d'un fichier
+d'instantané à lire, pas la page elle-même. Une cible peut aussi être un sélecteur
+ou un localisateur (`click "getByRole('button', { name: 'Go' })"`), utile avec les
+ancres stables de la carte de l'interface.
 
 Bash ne te sert qu'à cela et aux commandes de lecture que l'orchestrateur t'a
 données (état de la base, du stockage). Si `playwright-cli` est absent ou ne
