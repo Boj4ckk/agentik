@@ -249,6 +249,16 @@ mutation est appliquée. Les tests déjà gelés ne changent pas.
 Pour un changement simple, lance directement `evaluateur` avec les critères. Quand
 le changement touche du code partagé ou plusieurs écrans, passe par une fiche :
 
+0. **Préparer le terrain.** Si le projet a une tâche qui crée un compte de test
+   (`mise tasks`), lance-la : elle affiche ce qu'elle a préparé. Lance un emplacement
+   depuis le worktree (§2). Les deux agents du navigateur ne lisent ni le code ni
+   les dossiers de tests : tout ce dont ils ont besoin passe par ton message.
+   Donne-leur donc l'email et le mot de passe du compte de test (pas le chemin du
+   fichier qui les contient), la clé et la valeur à poser pour neutraliser une
+   visite guidée si la tâche en affiche, comment cibler les champs de l'écran de
+   connexion s'ils n'ont pas de nom accessible, et le bruit de fond connu de ce
+   compte (une requête qui échoue sur chaque page, par exemple), pour qu'il ne soit
+   pas remonté comme une anomalie à chaque passage.
 1. **Écrire la fiche.** Lance `qa-functional` avec le changement, les critères (dont
    ceux que `qa-author` a classés « à vérifier en fonctionnel »), le worktree, le
    commit de base (`git merge-base HEAD <branche principale>`), le chemin où écrire
@@ -266,7 +276,12 @@ le changement touche du code partagé ou plusieurs écrans, passe par une fiche 
    `OK`, un par appel, l'un après l'autre, jamais en parallèle, avec : le chemin de
    la fiche, le nom du groupe, le nom du scénario à y lire mot pour mot, le fichier
    à écrire et le test d'amorce. Rappelle-lui de ne jamais attendre `networkidle` et
-   d'utiliser un motif pour une donnée qui varie. Lance ensuite le script toi-même :
+   d'utiliser un motif pour une donnée qui varie. Le générateur n'écrit que sous le
+   dossier de la session qui l'appelle, et vise l'URL de son environnement : la
+   session qui l'appelle se lance donc DEPUIS le worktree de la tâche, avec l'URL de
+   l'emplacement dans la variable que le projet prévoit (`PLAYWRIGHT_BASE_URL`).
+   Depuis une session ouverte ailleurs, le script irait dans le mauvais dépôt, contre
+   le mauvais emplacement : ne l'appelle pas. Lance ensuite le script toi-même :
    il doit être vert. Il est alors gelé comme les autres tests. Sans générateur dans
    le projet, dis-le à l'utilisateur : les scénarios restent dans ton compte rendu.
 

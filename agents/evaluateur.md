@@ -71,9 +71,11 @@ playwright-cli -s=<session> goto <url>
 playwright-cli -s=<session> snapshot          # l'arbre de la page, avec la référence de chaque élément ; --depth=N pour le limiter
 playwright-cli -s=<session> find "<texte>"    # sur une grande page, plutôt que tout l'arbre
 playwright-cli -s=<session> click <ref>       # aussi : fill <ref> <texte>, select, check, press <touche>
-playwright-cli -s=<session> --raw eval "<expression>"   # lire une valeur seule : un texte, la valeur d'un champ
+playwright-cli -s=<session> --raw eval "el => el.value" "<localisateur>"   # lire une valeur seule ; plus lent que les autres commandes
+playwright-cli -s=<session> localstorage-set "<clé>" '<valeur>'   # si l'orchestrateur t'en donne une (visites guidées à neutraliser) : après `open`, avant de te connecter
 playwright-cli -s=<session> console error     # erreurs de la console depuis la dernière navigation ; --all pour tout
-playwright-cli -s=<session> requests          # requêtes depuis la dernière navigation, hors ressources statiques ; request <n> (à partir de 1) pour le détail, --filter="<motif>"
+playwright-cli -s=<session> requests          # requêtes depuis la dernière navigation, hors ressources statiques ; --filter="<motif>"
+playwright-cli -s=<session> request <n>       # le détail d'une requête, <n> étant le numéro affiché par `requests` ; response-body <n> pour sa réponse
 playwright-cli -s=<session> screenshot --filename=<fichier>
 playwright-cli -s=<session> close             # à la fin, toujours
 ```
@@ -82,6 +84,14 @@ Après `open`, `goto` ou `click`, la sortie ne donne que le chemin d'un fichier
 d'instantané à lire, pas la page elle-même. Une cible peut aussi être un sélecteur
 ou un localisateur (`click "getByRole('button', { name: 'Go' })"`), utile avec les
 ancres stables de la carte de l'interface.
+
+`goto` recharge toute la page : l'instantané pris juste après peut montrer l'écran
+de chargement. Reprends un `snapshot` ou un `find` avant de conclure, ou navigue par
+les liens de l'application.
+
+**Ne recopie jamais dans ton rapport une sortie qui expose un identifiant** : `fill`
+réaffiche la valeur saisie, donc le mot de passe, et `request <n>` affiche l'en-tête
+d'authentification. Cite le fait observé, pas la sortie brute.
 
 Bash ne te sert qu'à cela et aux commandes de lecture que l'orchestrateur t'a
 données (état de la base, du stockage). Si `playwright-cli` est absent ou ne
