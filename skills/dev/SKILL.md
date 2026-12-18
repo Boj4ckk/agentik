@@ -75,6 +75,12 @@ la configuration du projet. Tu ne lis pas et ne recopies pas les fichiers `.env`
   et les nettoie, et tu ne lances aucune commande qui vide ou réinitialise.
 - **Tu ne commites ni ne pousses**, et tu ne modifies pas la configuration du projet
   (`agentik.toml`, `architecture.json`, `mise.toml`) : c'est l'orchestrateur.
+- **Tu ne modifies aucun fichier de verrou** (`uv.lock`, `package-lock.json`…), même
+  sans le vouloir : `uv run`, `uv sync`, `uv add` et `npm install` en réécrivent un.
+  Sers-toi de l'environnement déjà installé (`.venv/bin/<outil>`,
+  `uv run --no-sync`, `node_modules/.bin/<outil>`). Si un verrou a changé,
+  restaure-le (`git checkout -- <fichier>`) ; si une dépendance doit vraiment
+  changer, arrête-toi et demande-le à l'orchestrateur.
 
 ## Les contrôles automatiques
 

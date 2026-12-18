@@ -204,18 +204,40 @@ changement frontend, compare aussi la taille du build de production au commit de
 
 ```bash
 cd "$WT" && $PY ~/.claude/agentik/gates/run.py backend            # étage 2 : backend | frontend | all
-cd "$WT" && $PY ~/.claude/agentik/gates/gate_mutation.py backend  # étage 3 : backend | frontend
+cd "$WT" && $PY ~/.claude/agentik/gates/gate_mutation.py [--tests <chemin>]… backend   # étage 3 : backend | frontend
 ```
 
 `$PY` vaut partout `uv run --no-project --python ">=3.11"` : les gates tournent sous
 un Python qu'elles choisissent, pas sous celui que mise active dans le projet.
 
-`run.py` sort en 0 quand tout est vert, et lance en dernier la tâche
-`gates:backend` / `gates:frontend` du projet (lint, types, build). Une gate qui
-« n'a pas pu tourner » est rouge : répare l'outil, ne la saute pas.
+`run.py` sort en 0 quand tout est vert. Il lance toujours la tâche
+`gates:backend` / `gates:frontend` du projet (lint, types, build) en même temps que
+ses propres gates : un seul rapport dit tout ce qui bloque. Une gate qui « n'a pas
+pu tourner » est rouge : répare l'outil, ne la saute pas.
 
-À l'étage 3, un mutant qui survit désigne un test trop faible, pas un défaut du
-code : renvoie-le à `qa-author`, qui ajoute un test. Les tests déjà gelés ne changent pas.
+**Verrous et configuration.** Un agent ne modifie ni fichier de verrou (`uv.lock`,
+`package-lock.json`…) ni configuration (`agentik.toml`, `architecture.json`,
+`mise.toml`), même par l'effet de bord d'une commande : sa fin de tour le refuse. Si
+une dépendance ou la configuration doit changer, c'est toi qui le fais, et tu le
+commites AVANT de lancer un agent, puisque le gel est le dernier commit. Dans tes
+messages, donne aux agents les commandes qui ne resynchronisent rien
+(`.venv/bin/<outil>`, `uv run --no-sync`, `node_modules/.bin/<outil>`). Pour
+vérifier l'arbre d'un agent à la main : `run.py --locks <côté>`.
+
+**Étage 3, la mutation.** Elle juge les mutants des lignes ajoutées depuis la base,
+contre les tests du changement : les fichiers de test ajoutés ou modifiés depuis la
+base, qu'elle trouve seule. Ajoute `--tests <chemin>` (répétable ; fichier, dossier
+ou `fichier::test`, relatif à la racine du projet) pour des tests existants qui
+exercent ce code. « Aucun test à lancer » : le changement n'a pas de test à lui ;
+passe `--tests`, ou fais écrire le test. « Aucun mutant sur les lignes ajoutées » :
+rien à juger, c'est vert.
+
+Chaque ligne `fichier:ligne mutation (statut)` du rapport est un mutant non détecté,
+listé même quand le seuil est atteint. `survivant` : un test exécute la ligne sans
+vérifier ce qu'elle produit. `non couvert` : aucun des tests lancés ne l'exécute.
+Un mutant non détecté désigne un test trop faible, pas un défaut du code : rends
+ces lignes telles quelles à `qa-author`, qui écrit le test qui échoue quand cette
+mutation est appliquée. Les tests déjà gelés ne changent pas.
 
 ### Étage 4 : le fonctionnel
 

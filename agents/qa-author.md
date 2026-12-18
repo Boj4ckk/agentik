@@ -135,7 +135,9 @@ jamais un test de composant : ce sont deux étages distincts.
 ## Les contrôles automatiques
 
 Ils sont décrits dans le skill `dev`. Un point propre à ton rôle : l'implémenteur ne
-pourra pas corriger tes fichiers, donc rends-les propres (lint compris).
+pourra pas corriger tes fichiers, donc rends-les propres (lint compris). Tes tests
+seront aussi jugés à la mutation sur les lignes que l'implémentation ajoutera : teste
+les bornes (la valeur limite et sa voisine) et le code ou le message d'erreur exact.
 
 ## Rapport final
 
