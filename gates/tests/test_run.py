@@ -457,6 +457,53 @@ def test_an_untracked_file_edited_again_invalidates_the_memory(proj):
     assert hook(proj).stdout == "" and proj.runs() == 2
 
 
+# ── fichiers protégés : dans le plan des agents, pas dans celui lancé à la main ──
+
+
+def lock(proj, text="version = 1\n"):
+    (proj / "backend/uv.lock").write_text(text)
+
+
+def test_a_lock_changed_by_a_command_holds_back_the_report_of_a_dev(proj):
+    lock(proj)
+    sh_commit(proj)
+    assert handback(proj).returncode == 0  # verrou intact
+    lock(proj, "version = 1\nrevision = 3\n")  # `uv run` l'a réécrit
+    r = handback(proj)
+    assert r.returncode == 2 and "[KO      ] fichiers protégés" in r.stderr
+    assert "backend/uv.lock (verrou de dépendances, modifié)" in r.stderr
+    assert "git checkout" in r.stderr and "uv run --no-sync" in r.stderr
+    lock(proj)  # restauré
+    assert handback(proj).returncode == 0
+
+
+def test_the_author_plan_refuses_a_changed_lock_too(proj, monkeypatch):
+    lock(proj)
+    sh_commit(proj)
+    lock(proj, "autre\n")
+    ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "q1"}
+    config.state_file(ev, "root").write_text(str(proj))
+    r = subprocess.run([sys.executable, str(RUN), "--hook", "--base", "HEAD", "--author", "all"],
+                       input=json.dumps(ev), capture_output=True, text=True)
+    reason = json.loads(r.stdout)["reason"]
+    assert "[KO      ] fichiers protégés" in reason and "[OK      ] tests rouges" in reason
+
+
+def test_by_hand_the_orchestrator_may_change_a_lock_unless_it_asks(proj, capsys):
+    """À la main l'arbre contient aussi les changements de l'orchestrateur : la
+    vérification n'est pas dans le plan, sauf `--locks`. `--no-locks` la retire d'un hook."""
+    lock(proj)
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    assert "fichiers protégés" not in capsys.readouterr().out
+    assert launcher.main(["--base", "HEAD", "--locks", "backend"]) == 1
+    out = capsys.readouterr().out
+    assert "[KO      ] fichiers protégés" in out and "backend/uv.lock (verrou de dépendances, créé)" in out
+    ev = {"cwd": str(proj), "hook_event_name": "SubagentStop", "session_id": "s1"}
+    r = subprocess.run([sys.executable, str(RUN), "--hook", "--no-locks", "--base", "HEAD", "backend"],
+                       input=json.dumps(ev), capture_output=True, text=True)
+    assert r.stdout == ""
+
+
 # ── options des tests gelés et plan de l'auteur de tests ─────────────────────
 
 

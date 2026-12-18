@@ -7,13 +7,13 @@ avant de les heurter. Les seuils sont réglables par projet ; ils sont lus ici
 par config.py et ne sont écrits dans aucun prompt.
 
 Le texte doit suivre ce que font guard.py (avant une écriture), lint.py (après)
-et le plan de run.py (avant la remise du rapport) : qui change l'un met à jour
-l'autre.
+et le plan de run.py en mode hook (avant la remise du rapport, gate_lock.py
+compris) : qui change l'un met à jour l'autre.
 """
 
 import tomllib
 
-from config import Config
+from config import LOCK_FILES, Config
 from lint import CHECKS, TYPE_CHECKERS
 
 HANDBACK_MAX = 3  # retenues du rapport que Claude Code accorde à un hook (cf. run.py)
@@ -81,9 +81,23 @@ def _end(cfg: Config, lane: str) -> list[str]:
     return lines
 
 
+def _protected(cfg: Config) -> str:
+    """La ligne des fichiers protégés (gate_lock.py, dans le plan de tout agent qui écrit)."""
+    locks = cfg.list("LOCK_FILES") or LOCK_FILES
+    shown = ", ".join(f"`{name}`" for name in locks[:4]) + ("…" if len(locks) > 4 else "")
+    return (
+        f"- Avant la remise aussi : aucun fichier de verrou ({shown}) ni de configuration "
+        f"({CONFIG_FILES}) modifié, même par une commande. `uv run`, `uv sync`, `npm install` "
+        "réécrivent un verrou : utilise l'environnement déjà installé (`.venv/bin/…`, "
+        "`uv run --no-sync`, `node_modules/.bin/…`). Fichier touché : restaure-le "
+        "(`git checkout -- <fichier>`). Une dépendance doit vraiment changer : arrête-toi et demande-le."
+    )
+
+
 def _closing(cfg: Config) -> list[str]:
     n = refusals(cfg)
     return [
+        _protected(cfg),
         "- Un contrôle rouge avant la remise : ton rapport est retenu et tu reçois la liste "
         "complète. Corrige la cause, puis rends ton rapport à nouveau.",
         f"- Au plus {n} refus de suite : ensuite ton rapport passe, et il doit dire quels "

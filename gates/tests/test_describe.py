@@ -48,6 +48,15 @@ def test_author_block_describes_the_red_test_plan(repo, capsys):
     assert "basedpyright" not in text and "couvertes" not in text
 
 
+def test_every_writing_agent_is_told_about_lock_and_configuration_files(repo, capsys, monkeypatch):
+    for argv in (["backend"], ["frontend"], ["all"], ["--author", "all"]):
+        text = out(capsys, *argv)
+        assert "aucun fichier de verrou (`uv.lock`, `poetry.lock`" in text and "même par une commande" in text
+        assert "`uv run --no-sync`" in text and "git checkout -- <fichier>" in text and "demande-le" in text
+    monkeypatch.setenv("AGENTIK_LOCK_FILES", "deps.lock")
+    assert "aucun fichier de verrou (`deps.lock`)" in out(capsys, "backend")
+
+
 def test_the_block_is_short_and_free_of_internal_names(repo, capsys):
     for argv in (["backend"], ["frontend"], ["all"], ["--author", "all"]):
         text = out(capsys, *argv)

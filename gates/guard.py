@@ -67,7 +67,7 @@ from pathlib import Path
 
 import layers
 from common import resolve_freeze, run
-from config import Config, GateError, git_root, load, nearest_dir, state_file
+from config import PROTECTED_FILES, Config, GateError, git_root, load, nearest_dir, state_file
 
 ROLES = ("dev", "qa", "func", "eval")
 DEFAULT_ROLES = {
@@ -280,7 +280,7 @@ def r_tree(ev: Event) -> str | None:
     return None
 
 
-PROTECTED = ("agentik.toml", "architecture.json", "mise.toml", ".mise.toml")
+PROTECTED = PROTECTED_FILES  # les mêmes que gate_lock.py juge en fin de tour
 
 
 def r_config(ev: Event) -> str | None:

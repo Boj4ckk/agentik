@@ -18,6 +18,8 @@ main_branch = "main"          # requis (sinon --base) : la base est son point de
 architecture = "architecture.json"   # défaut : architecture.json, puis architecture/architecture.json
 max_blocks = 3                # refus consécutifs des gates de fin de tour, les deux hooks ensemble
 test_timeout = 1800           # s, pour une suite de tests
+lock_files = ["uv.lock", "package-lock.json"]   # verrous qu'un agent ne modifie pas ; REMPLACE la
+                              #   liste par défaut (uv, poetry, pdm, pipenv, npm, pnpm, yarn, bun, cargo…)
 
 [roles]                       # agent = rôle (dev, qa, func, eval) ; défaut : les cinq agents d'agentik
 mon-agent-python = "dev"
@@ -71,7 +73,7 @@ la configuration d'un projet. Une liste s'y écrit séparée par des virgules, u
 
 | Clé d'`agentik.toml` | Variable de surcharge |
 |---|---|
-| `main_branch`, `architecture`, `max_blocks`, `test_timeout` | `AGENTIK_MAIN_BRANCH`, `AGENTIK_ARCHITECTURE`, `AGENTIK_MAX_BLOCKS`, `AGENTIK_TEST_TIMEOUT` |
+| `main_branch`, `architecture`, `max_blocks`, `test_timeout`, `lock_files` | `AGENTIK_MAIN_BRANCH`, `AGENTIK_ARCHITECTURE`, `AGENTIK_MAX_BLOCKS`, `AGENTIK_TEST_TIMEOUT`, `AGENTIK_LOCK_FILES` |
 | `[roles]` | `AGENTIK_ROLES` |
 | `backend.dir` / `.src` / `.tests` | `AGENTIK_BACKEND_DIR` / `_SRC` / `_TESTS` |
 | `frontend.dir` / `.src` / `.tests` | `AGENTIK_FRONTEND_DIR` / `_SRC` / `_TESTS` |
@@ -91,6 +93,22 @@ message qui demande de migrer. `mise.toml` ne garde que les tâches (§2).
 d'écrire `agentik.toml`, `architecture.json` (ou le fichier nommé par `architecture`)
 et `mise.toml` : il pourrait y baisser un seuil, autoriser une couche ou affaiblir une
 tâche.
+
+**Fichiers protégés en fin de tour.** Le garde ne voit que les outils d'écriture : une
+commande passe sous lui (`uv run` réécrit un `uv.lock` périmé, `npm install` un
+`package-lock.json`, `sed -i` n'importe quoi). `gate_lock.py`, dans le plan de fin de
+tour des agents qui écrivent (dev et auteur de tests), refuse donc toute modification
+depuis le gel d'un fichier de verrou (`lock_files`, ou la liste par défaut : `uv.lock`,
+`poetry.lock`, `pdm.lock`, `Pipfile.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
+`pnpm-lock.yaml`, `yarn.lock`, `bun.lock(b)`, `Cargo.lock`, `Gemfile.lock`,
+`composer.lock`, `go.sum`) et de ces fichiers de configuration. Son message dit quoi
+faire : restaurer (`git checkout <gel> -- <fichier>`), utiliser l'environnement déjà
+installé au lieu d'une commande qui resynchronise, ou s'arrêter et demander à
+l'orchestrateur. Elle tourne en mode hook seulement : lancé à la main, `run.py` mesure
+un arbre qui contient aussi les modifications de l'orchestrateur, qui a le droit de
+changer une dépendance. `run.py --locks` l'ajoute à la main (vérifier l'arbre d'un
+agent), `--no-locks` la retire d'un hook. L'orchestrateur commite ses propres
+changements de verrou ou de configuration AVANT de lancer un agent : le gel est `HEAD`.
 
 ## 2. Ce que le projet fournit
 
@@ -136,7 +154,7 @@ et 3.15.
 |---|---|---|
 | avant écriture, lecture ou commande | `guard.py --role dev\|qa\|func\|eval` (code 2 = refus) ; il protège aussi la configuration (§1) | tous |
 | après écriture | `lint.py` (`--no-types` pour `qa-author`) | `dev-*`, `qa-author` |
-| avant la remise du rapport (`PreToolUse` filtré sur `SubagentHandback`) | `run.py --hook backend\|frontend` ; `run.py --hook --author all` | `dev-*` ; `qa-author` |
+| avant la remise du rapport (`PreToolUse` filtré sur `SubagentHandback`) | `run.py --hook backend\|frontend` ; `run.py --hook --author all` (les deux plans portent `gate_lock.py`) | `dev-*` ; `qa-author` |
 | à l'arrêt (`Stop`, devenu `SubagentStop`) | la même commande | `dev-*` ; `qa-author` |
 
 La racine jugée est le dépôt git du fichier écrit (le worktree de la tâche), pas le
@@ -195,6 +213,7 @@ py $G/gate_mutation.py backend             # étage 3 (§6) : backend | frontend
 py $G/gate_mutation.py --tests backend/tests/unit/test_x.py backend   # + des tests existants
 py $G/gate_gm.py --freeze <commit>         # une gate seule ; chacune accepte --help
 py $G/run.py --base <commit> --freeze <commit> all
+py $G/run.py --locks backend               # + verrous et configuration intacts depuis le gel (plan d'un agent)
 echo '{"cwd":"'$PWD'","tool_name":"Bash","tool_input":{"command":"git push"}}' \
   | py $G/guard.py --role dev ; echo $?        # rejouer un hook : 2 = refus
 echo '{"cwd":"'$PWD'","hook_event_name":"PreToolUse","tool_name":"SubagentHandback","session_id":"s","agent_id":"a"}' \

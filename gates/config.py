@@ -25,6 +25,9 @@ Clés d'`agentik.toml` (table.clé, type) → variable de surcharge
                                   (défaut : racine, puis `architecture/`)
   max_blocks             entier   AGENTIK_MAX_BLOCKS    refus consécutifs (défaut 3)
   test_timeout           nombre   AGENTIK_TEST_TIMEOUT  s, défaut 1800
+  lock_files             liste    AGENTIK_LOCK_FILES    fichiers de verrou qu'un agent
+                                  ne modifie pas ; REMPLACE la liste par défaut
+                                  (LOCK_FILES, voir gate_lock.py)
   [roles] <agent>        chaîne   AGENTIK_ROLES (`agent=rôle,…`) ; rôles : dev, qa,
                                   func, eval
   [backend] / [frontend]
@@ -140,6 +143,17 @@ TOOLS = {
 }
 
 
+# Fichiers qu'un agent ne modifie par aucun chemin. La configuration : le garde
+# (guard.py) en refuse l'écriture, gate_lock.py en refuse toute modification en
+# fin de tour. Les verrous : gate_lock.py seulement (une commande les réécrit).
+PROTECTED_FILES = ("agentik.toml", "architecture.json", "mise.toml", ".mise.toml")
+LOCK_FILES = (
+    "uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock",
+    "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+    "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum",
+)
+
+
 class GateError(Exception):
     """La gate ne peut pas tourner (outil, configuration, commit de base).
 
@@ -164,6 +178,7 @@ FILE_KEYS: dict[str, dict[str, tuple[str, str]]] = {
         "architecture": ("ARCHITECTURE", "str"),
         "max_blocks": ("MAX_BLOCKS", "int"),
         "test_timeout": ("TEST_TIMEOUT", "num"),
+        "lock_files": ("LOCK_FILES", "list"),
         "roles": ("ROLES", "map"),
     },
     "backend": {k: (f"BACKEND_{k.upper()}", t) for k, t in _LANE.items()},

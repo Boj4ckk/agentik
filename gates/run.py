@@ -10,6 +10,11 @@ facultative du projet, en parallèle, dans UN rapport.
      Avec `--author` (fin de tour de l'auteur de tests) le plan se réduit à
      gate_red (tests collectés et rouges) · gate_noqa, sans tâche du projet :
      la suite n'a pas à être verte avant l'implémentation.
+     Dans le plan d'un AGENT (`--hook`) s'ajoute gate_lock : aucun verrou ni
+     fichier de configuration modifié depuis le gel, même par une commande. À la
+     main elle n'y est pas (l'orchestrateur a le droit de les modifier, et
+     l'arbre qu'il mesure contient ses propres changements), sauf `--locks` ;
+     `--no-locks` la retire d'un hook.
   2. Le point d'extension du projet : `mise run gates:backend` /
      `mise run gates:frontend` (lint, types, build, règles maison…).
        - tâche absente               → on continue ;
@@ -26,7 +31,7 @@ comme un échec.
 
 Usage :
   python3 run.py [--base <commit>] [--freeze <commit>] [--lenient-tests]
-                 [--author] [--cache] backend|frontend|all
+                 [--author] [--cache] [--locks] backend|frontend|all
                                                                 (depuis le projet)
   exit 0 = tout est vert, 1 = au moins une gate bloque
   (`--strict-tests` est accepté et sans effet : le mode strict est le défaut.)
@@ -125,19 +130,23 @@ class Result(NamedTuple):
 
 
 def plan(
-    cfg: Config, lanes: list[str], base: str, freeze: str, lenient: bool = False, author: bool = False
+    cfg: Config, lanes: list[str], base: str, freeze: str,
+    lenient: bool = False, author: bool = False, locks: bool = False,
 ) -> list[tuple[str, list[str]]]:
     """(nom, arguments) des gates d'agentik à lancer pour ces voies."""
+    protected = [("fichiers protégés", ["gate_lock.py", "--freeze", freeze])] if locks else []
     if author:
         return [
             ("tests rouges", ["gate_red.py", "--freeze", freeze]),
             ("désactivations", ["gate_noqa.py", "--base", base]),
+            *protected,
         ]
     gm = ["gate_gm.py", "--freeze", freeze] + (["--lenient"] if lenient else [])
     jobs = [
         ("tests gelés", gm),
         ("désactivations", ["gate_noqa.py", "--base", base]),
         ("duplication", ["gate_dup.py", "--base", base]),
+        *protected,
     ]
     for lane in lanes:
         jobs.append((f"complexité {lane}", ["gate_cx.py", "--base", base, lane]))
@@ -194,11 +203,11 @@ def project_task(cfg: Config, lane: str) -> Result | None:
 
 def run_all(
     cfg: Config, lanes: list[str], base: str, freeze: str,
-    lenient: bool = False, author: bool = False,
+    lenient: bool = False, author: bool = False, locks: bool = False,
 ) -> tuple[list[Result], list[str]]:
     """Les gates d'agentik ET la tâche du projet de chaque voie, toutes en même
     temps : le rapport est complet en une passe, quel que soit ce qui bloque."""
-    jobs = plan(cfg, lanes, base, freeze, lenient, author)
+    jobs = plan(cfg, lanes, base, freeze, lenient, author, locks)
     tasks = [] if author else lanes
     with ThreadPoolExecutor(max_workers=len(jobs) + len(tasks)) as pool:
         gates = [pool.submit(run_gate, cfg, *job) for job in jobs]
@@ -327,7 +336,8 @@ def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str,
     if args.describe:
         return False, describe.text(cfg, lanes, args.author), None
     base, freeze = resolve_base(cfg, args.base), resolve_freeze(cfg, args.freeze)
-    plan_key = f"{','.join(lanes)}|author={args.author}|lenient={args.lenient_tests}"
+    locks = args.hook if args.locks is None else args.locks
+    plan_key = f"{','.join(lanes)}|author={args.author}|lenient={args.lenient_tests}|locks={locks}"
     use_cache = args.hook if args.cache is None else args.cache
     fp = cache.fingerprint(cfg, plan_key, base, freeze)
     head = f"arbre mesuré : {cfg.root}\n"
@@ -337,7 +347,7 @@ def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str,
     if args.hook and still_released(ev, fp):
         return True, f"{head}gates non relancées : arbre inchangé depuis la levée de la limite de refus", fp
     start = time.monotonic()
-    results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.author)
+    results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.author, locks)
     text = head + report(results, notes, time.monotonic() - start, base, freeze)
     blocked = any(r.code for r in results)
     after = cache.fingerprint(cfg, plan_key, base, freeze)
@@ -358,6 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hook", action="store_true", help="entrée/sortie d'un hook de Claude Code (PreToolUse ou Stop)")
     p.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
                    help="réutiliser un verdict VERT si rien n'a changé (défaut : en mode hook seulement)")
+    p.add_argument("--locks", action=argparse.BooleanOptionalAction, default=None,
+                   help="refuser un verrou ou un fichier de configuration modifié depuis le gel "
+                   "(défaut : en mode hook seulement)")
     p.add_argument("--describe", action="store_true",
                    help="imprimer les contrôles d'un agent avec les seuils du projet, sans rien lancer")
     p.add_argument("lane", choices=("backend", "frontend", "all"))
