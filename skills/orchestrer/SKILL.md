@@ -117,7 +117,12 @@ service. C'est toi qui attribues à chacun ce dont il a besoin, et rien de plus 
   de les lancer.
 - **Une tâche qui contient une migration de base tourne seule** : la base est
   partagée, arrête les autres emplacements avant de l'appliquer.
-- **Libère l'emplacement** dès que l'évaluateur a rendu son rapport.
+- **Libère l'emplacement** dès que l'évaluateur a rendu son rapport, en nommant ton
+  dossier : la tâche d'arrêt refuse un emplacement lancé depuis un autre dossier.
+- **Tu n'arrêtes que ce que tu as lancé.** Un emplacement pris par un autre dossier
+  n'est pas le tien : prends-en un libre, ne le force pas. L'infra partagée (base,
+  stockage) sert tous les emplacements : tu peux la démarrer si elle est arrêtée,
+  tu ne l'arrêtes ni ne la réinitialises jamais sans que l'utilisateur le demande.
 - **Action réelle vers l'extérieur** (publication, paiement) : interdite par défaut à
   l'évaluateur. Tu ne l'autorises que si l'utilisateur l'a demandée, en nommant
   l'action et le compte de test dans ton message.
