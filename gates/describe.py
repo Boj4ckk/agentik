@@ -67,7 +67,9 @@ def _end(cfg: Config, lane: str) -> list[str]:
             "(couleur, taille, rayon, espacement, z-index, transition) hors des fichiers de variables ;"
         )
     if _project_task(cfg, lane):
-        lines.append(f"    puis les contrôles du projet entier pour le {lane} (lint, types, build).")
+        lines.append(
+            f"    et, dans la même passe, les contrôles du projet entier pour le {lane} (lint, types, build)."
+        )
     else:
         lines[-1] = lines[-1][:-2] + "."
     lines.insert(

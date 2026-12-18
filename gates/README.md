@@ -98,8 +98,10 @@ tâche.
   `layers.py`). Sans lui, un dev ne peut écrire aucun fichier de code.
 - **Tâches mise, toutes facultatives** :
   - `gates:backend`, `gates:frontend` — lint, types et build du projet entier.
-    `run.py` les lance en dernier, quand ses propres gates sont vertes ; une tâche
-    absente est ignorée, une tâche en échec bloque avec sa sortie ;
+    `run.py` les lance toujours, en même temps que ses propres gates : un seul
+    rapport dit tout ce qui bloque. Une tâche absente est ignorée, une tâche en
+    échec bloque avec sa sortie. Elle doit donc supporter de tourner pendant la
+    suite de tests de la même voie ;
   - `worktree:init` — prépare un worktree neuf (dépendances, lien vers `.env`).
     Sans elle, l'orchestrateur installe d'après les fichiers de verrou.
 - **Outils installés dans le projet**, aux versions de ses fichiers de verrou :
@@ -192,7 +194,7 @@ py $G/run.py --describe --author all       #   à coller dans son message (rien 
 py $G/gate_mutation.py backend             # étage 3 (§6) : backend | frontend
 py $G/gate_mutation.py --tests backend/tests/unit/test_x.py backend   # + des tests existants
 py $G/gate_gm.py --freeze <commit>         # une gate seule ; chacune accepte --help
-py $G/run.py --base <commit> --freeze <commit> --always-project all
+py $G/run.py --base <commit> --freeze <commit> all
 echo '{"cwd":"'$PWD'","tool_name":"Bash","tool_input":{"command":"git push"}}' \
   | py $G/guard.py --role dev ; echo $?        # rejouer un hook : 2 = refus
 echo '{"cwd":"'$PWD'","hook_event_name":"PreToolUse","tool_name":"SubagentHandback","session_id":"s","agent_id":"a"}' \

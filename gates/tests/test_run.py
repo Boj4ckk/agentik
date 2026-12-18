@@ -74,7 +74,6 @@ def test_one_failure_blocks_but_every_gate_still_reports(proj, capsys):
     out = capsys.readouterr().out
     assert "[KO      ] désactivations" in out and "[KO      ] tests gelés" in out
     assert "[OK      ] complexité backend" in out and "BLOQUÉ : 2/5" in out
-    assert "tâche du projet non lancée" in out
 
 
 def test_red_suite_blocks(proj, capsys):
@@ -121,6 +120,38 @@ def test_project_task_failing_blocks_with_its_message(proj, capsys):
     assert launcher.main(["--base", "HEAD", "backend"]) == 1
     out = capsys.readouterr().out
     assert "mise run gates:backend" in out and "ruff: 3 erreurs dans api/x.py" in out and "BLOQUÉ" in out
+
+
+@mise
+def test_project_task_runs_even_when_an_agentik_gate_blocks(proj, capsys):
+    """Lint cassé ET gate d'agentik rouge : le rapport montre les deux d'un coup,
+    l'agent ne corrige pas en deux temps."""
+    mise_task(proj, "echo 'ruff: 3 erreurs dans api/x.py' ; exit 1")
+    (proj / "backend/src/services/x.py").write_text("def f(x):\n    return x  # noqa\n")
+    for extra in ([], ["--always-project"]):  # l'option reste acceptée, sans effet
+        assert launcher.main(["--base", "HEAD", *extra, "backend"]) == 1
+        out = capsys.readouterr().out
+        assert "[KO      ] désactivations" in out and "[KO      ] mise run gates:backend" in out
+        assert "ruff: 3 erreurs dans api/x.py" in out and "BLOQUÉ : 3/6" in out
+        assert "non lancée" not in out
+
+
+@mise
+def test_project_task_runs_while_the_agentik_gates_run(proj, capsys, monkeypatch):
+    """La tâche du projet et la suite de tests s'attendent l'une l'autre : chacune
+    ne finit verte que si l'autre a démarré pendant qu'elle tournait."""
+    tmp = proj.parent
+    wait = "for i in $(seq 100); do [ -e {other} ] && exit 0; sleep 0.1; done; echo jamais-vu; exit 1"
+    mise_task(proj, f"touch {tmp}/task.started; " + wait.format(other=tmp / "tests.started"))
+    suite = tmp / "slow_tests.sh"
+    suite.write_text(
+        f"touch {tmp}/tests.started; echo '{{\"files\": {{}}}}' > $1/coverage.json\n"
+        + wait.format(other=tmp / "task.started") + "\n"
+    )
+    monkeypatch.setenv("AGENTIK_BACKEND_TEST_CMD", f"sh {suite} {{out}}")
+    assert launcher.main(["--base", "HEAD", "backend"]) == 0
+    out = capsys.readouterr().out
+    assert "[OK      ] mise run gates:backend" in out and "VERT : 6/6" in out
 
 
 @mise

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""run.py — lanceur de FIN DE TOUR : toutes les gates applicables, en parallèle,
-puis la tâche facultative du projet.
+"""run.py — lanceur de FIN DE TOUR : toutes les gates applicables et la tâche
+facultative du projet, en parallèle, dans UN rapport.
 
-  1. Les gates d'agentik applicables à la voie tournent EN PARALLÈLE, chacune
-     dans son processus :
+  1. Les gates d'agentik applicables à la voie, chacune dans son processus :
        gate_gm (tests gelés, mode strict) · gate_noqa · gate_dup · gate_cx <voie>
        gate_css (frontend) · gate_risk <voie>
      Les tests ne tournent qu'UNE fois par côté : gate_risk lance la suite et
@@ -11,20 +10,23 @@ puis la tâche facultative du projet.
      Avec `--author` (fin de tour de l'auteur de tests) le plan se réduit à
      gate_red (tests collectés et rouges) · gate_noqa, sans tâche du projet :
      la suite n'a pas à être verte avant l'implémentation.
-  2. Puis le point d'extension du projet : `mise run gates:backend` /
+  2. Le point d'extension du projet : `mise run gates:backend` /
      `mise run gates:frontend` (lint, types, build, règles maison…).
        - tâche absente               → on continue ;
        - présente, en échec ou plantée → on bloque, avec sa sortie.
-     Elle ne tourne que si les gates d'agentik sont vertes (du moins cher au
-     plus cher) ; `--always-project` la lance quand même.
+     Elle tourne TOUJOURS, en même temps que les gates d'agentik : attendre
+     qu'elles soient vertes faisait corriger l'agent en deux temps, et laissait
+     l'orchestrateur sans savoir si lint et types passaient. La durée totale
+     reste celle du contrôle le plus long. (`--always-project` est accepté et
+     sans effet : c'est le comportement.)
 
-Toutes les gates tournent même après un KO : l'agent reçoit la liste complète.
+Tout tourne même après un KO : l'agent reçoit la liste complète.
 Une gate qui n'a pas pu tourner (code 2), qui plante ou dépasse son délai compte
 comme un échec.
 
 Usage :
   python3 run.py [--base <commit>] [--freeze <commit>] [--lenient-tests]
-                 [--always-project] [--author] [--cache] backend|frontend|all
+                 [--author] [--cache] backend|frontend|all
                                                                 (depuis le projet)
   exit 0 = tout est vert, 1 = au moins une gate bloque
   (`--strict-tests` est accepté et sans effet : le mode strict est le défaut.)
@@ -192,23 +194,24 @@ def project_task(cfg: Config, lane: str) -> Result | None:
 
 def run_all(
     cfg: Config, lanes: list[str], base: str, freeze: str,
-    lenient: bool = False, always_project: bool = False, author: bool = False,
+    lenient: bool = False, author: bool = False,
 ) -> tuple[list[Result], list[str]]:
+    """Les gates d'agentik ET la tâche du projet de chaque voie, toutes en même
+    temps : le rapport est complet en une passe, quel que soit ce qui bloque."""
     jobs = plan(cfg, lanes, base, freeze, lenient, author)
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        results = list(pool.map(lambda job: run_gate(cfg, *job), jobs))
+    tasks = [] if author else lanes
+    with ThreadPoolExecutor(max_workers=len(jobs) + len(tasks)) as pool:
+        gates = [pool.submit(run_gate, cfg, *job) for job in jobs]
+        projects = [pool.submit(project_task, cfg, lane) for lane in tasks]
+    results = [f.result() for f in gates]
     notes = []
     if author:
         notes.append("plan de l'auteur de tests : ni gates de code ni tâche du projet")
-    elif always_project or all(r.code == 0 for r in results):
-        for lane in lanes:
-            r = project_task(cfg, lane)
-            if r is None:
-                notes.append(f"tâche du projet `mise run gates:{lane}` absente — ignorée")
-            else:
-                results.append(r)
-    else:
-        notes.append("tâche du projet non lancée : des gates d'agentik bloquent déjà")
+    for lane, f in zip(tasks, projects):
+        if (r := f.result()) is None:
+            notes.append(f"tâche du projet `mise run gates:{lane}` absente — ignorée")
+        else:
+            results.append(r)
     return results, notes
 
 
@@ -324,7 +327,7 @@ def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str,
     if args.describe:
         return False, describe.text(cfg, lanes, args.author), None
     base, freeze = resolve_base(cfg, args.base), resolve_freeze(cfg, args.freeze)
-    plan_key = f"{','.join(lanes)}|author={args.author}|lenient={args.lenient_tests}|project={args.always_project}"
+    plan_key = f"{','.join(lanes)}|author={args.author}|lenient={args.lenient_tests}"
     use_cache = args.hook if args.cache is None else args.cache
     fp = cache.fingerprint(cfg, plan_key, base, freeze)
     head = f"arbre mesuré : {cfg.root}\n"
@@ -334,7 +337,7 @@ def measure(args: argparse.Namespace, ev: dict, cfg: Config) -> tuple[bool, str,
     if args.hook and still_released(ev, fp):
         return True, f"{head}gates non relancées : arbre inchangé depuis la levée de la limite de refus", fp
     start = time.monotonic()
-    results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.always_project, args.author)
+    results, notes = run_all(cfg, lanes, base, freeze, args.lenient_tests, args.author)
     text = head + report(results, notes, time.monotonic() - start, base, freeze)
     blocked = any(r.code for r in results)
     after = cache.fingerprint(cfg, plan_key, base, freeze)
@@ -350,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lenient-tests", action="store_true", help="gate_gm --lenient (imports déplacés tolérés)")
     p.add_argument("--strict-tests", action="store_true", help="sans effet : c'est le défaut")
     p.add_argument("--author", action="store_true", help="plan de l'auteur de tests : gate_red + gate_noqa")
-    p.add_argument("--always-project", action="store_true")
+    p.add_argument("--always-project", action="store_true",
+                   help="sans effet : la tâche du projet tourne toujours")
     p.add_argument("--hook", action="store_true", help="entrée/sortie d'un hook de Claude Code (PreToolUse ou Stop)")
     p.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
                    help="réutiliser un verdict VERT si rien n'a changé (défaut : en mode hook seulement)")
