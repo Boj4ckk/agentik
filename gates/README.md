@@ -44,11 +44,11 @@ complexity = 10               # complexité cyclomatique d'une fonction nouvelle
 crap = 30                     # risque d'une fonction nouvelle
 coverage = 70                 # % des lignes ajoutées, par fichier
 duplication = 0               # blocs dupliqués nouveaux tolérés
-mutation = 50                 # % de mutants tués (étage 3)
+mutation = 50                 # % de mutants des lignes ajoutées détectés (étage 3, §6)
 
-[mutation]
-tests = "tests"               # backend : tests lancés contre les mutants, relatif au backend
-also_copy = ["fonts"]         # backend : dossiers de données que ces tests lisent
+[mutation]                    # tout est facultatif
+tests = "tests/unit"          # backend : REPLI quand le changement n'a aucun test (relatif au backend)
+also_copy = ["fonts"]         # backend : dossiers de données que les tests lisent
 timeout = 1800                # s
 
 [commands]                    # jokers : {dir} voie (absolu), {src} sources, {out} sortie, {file} fichier visé
@@ -105,10 +105,11 @@ tâche.
 - **Outils installés dans le projet**, aux versions de ses fichiers de verrou :
   backend `pytest`, `pytest-cov`, `ruff`, `basedpyright` (lancés par `uv run
   --no-sync`) ; frontend `vitest` et son fournisseur de couverture, `eslint`,
-  `typescript-eslint`, et `@stryker-mutator/core` + son lanceur vitest pour la mutation.
+  `typescript-eslint`, et `@stryker-mutator/core` + son lanceur vitest pour la mutation
+  (option `testFiles` : vérifiée sur la 10.0.0).
 - **Sur la machine** : `git`, `uv` (il fournit aux gates un Python ≥ 3.11, voir §4),
   `node` + `npx`, `mise` (pour les tâches), et `playwright-cli` (`npm i -g @playwright/cli` ; syntaxe
-  vérifiée sur la 0.1.26) pour `qa-functional` et `evaluateur`.
+  vérifiée sur la 0.1.27) pour `qa-functional` et `evaluateur`.
 
 ## 3. Ce qu'agentik fournit
 
@@ -188,7 +189,8 @@ py $G/run.py backend                       # fin de tour d'un dev : backend | fr
 py $G/run.py --author all                  # fin de tour de qa-author : tests collectés et rouges
 py $G/run.py --describe backend            # les contrôles d'un agent, seuils du projet compris,
 py $G/run.py --describe --author all       #   à coller dans son message (rien n'est lancé)
-py $G/gate_mutation.py backend             # étage 3
+py $G/gate_mutation.py backend             # étage 3 (§6) : backend | frontend
+py $G/gate_mutation.py --tests backend/tests/unit/test_x.py backend   # + des tests existants
 py $G/gate_gm.py --freeze <commit>         # une gate seule ; chacune accepte --help
 py $G/run.py --base <commit> --freeze <commit> --always-project all
 echo '{"cwd":"'$PWD'","tool_name":"Bash","tool_input":{"command":"git push"}}' \
@@ -200,3 +202,38 @@ echo '{"cwd":"'$PWD'","hook_event_name":"PreToolUse","tool_name":"SubagentHandba
 Codes de sortie : `run.py` 0 = vert, 1 = bloqué ; une gate 0 = OK, 1 = KO, 2 = n'a
 pas pu tourner (jamais un succès). `python3 $G/run.py …` marche aussi si ce python3
 est ≥ 3.11. Tests des gates : `uvx pytest -q gates/tests` (et `uvx --python 3.12 …`).
+
+## 6. La mutation (étage 3)
+
+`gate_mutation.py backend|frontend`, lancée par l'orchestrateur après les gates de fin
+de tour. Elle mesure les tests DU CHANGEMENT, pas la dette du fichier. Même règle pour
+les deux voies (mutmut côté backend, Stryker côté frontend) :
+
+- **Périmètre** : les mutants portés par les lignes AJOUTÉES depuis la base. Une ligne
+  ajoutée hors de toute fonction (import, constante) ne porte pas de mutant. Aucun
+  mutant dans le périmètre : `OK   aucun mutant sur les lignes ajoutées`.
+- **Tests lancés** : les fichiers de test ajoutés ou modifiés depuis la base, plus ceux
+  de `--tests <chemin>` (répétable ; fichier, dossier ou `fichier::test`, relatif à la
+  racine du projet). Backend : si cette liste est vide, `mutation.tests` sert de repli.
+  Aucun test à lancer : code 2, le message demande `--tests`.
+- **Score** : détectés / (détectés + survivants + non couverts) ≥ `thresholds.mutation`.
+- **Rapport** : chaque mutant non détecté, que le seuil soit atteint ou non (15 au plus) :
+
+  ```
+  KO   mutation 25.0% < seuil 50% (1/4 mutants des lignes ajoutées détectés, 3 survivant(s), 0 non couvert(s) ; 6 s)
+       src/x.py:108 `if len(name) > MAX:` → `if len(name) >= MAX:` (survivant)
+       src/utils/a.ts:12 EqualityOperator → 'id.length >= 200' (survivant)
+  ```
+
+  `survivant` : un test exécute la ligne sans vérifier ce qu'elle produit ; `non
+  couvert` : aucun des tests lancés ne l'exécute. Le fichier est relatif au dossier de
+  la voie. C'est cette liste que l'orchestrateur rend à l'auteur de tests.
+
+Backend : mutmut génère sur le fichier entier (il ne sait pas se restreindre à des
+lignes) ; `mutmut_scope.py` lui demande où tombent ses mutants et seuls ceux du
+périmètre sont exécutés. Si ce repérage échoue (autre version de mutmut, commande
+`commands.mutmut` qui ne finit pas par `-m mutmut`), tous les mutants des fichiers
+touchés sont exécutés puis filtrés par ligne : même verdict, plus lent. La couverture
+est coupée pendant la mutation (`--no-cov`) quand la configuration pytest du projet
+l'active, et une erreur interne de pytest (code 3 de mutmut) ne compte pas pour un
+mutant tué.

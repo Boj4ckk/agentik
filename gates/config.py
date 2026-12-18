@@ -46,7 +46,9 @@ Clés d'`agentik.toml` (table.clé, type) → variable de surcharge
                                   crap → _CRAP (30), coverage → _COUVERTURE (70),
                                   duplication → _DUPLICATION (0), mutation → _MUTATION (50)
   [mutation]
-    tests                chaîne   AGENTIK_MUTATION_TESTS      (voir gate_mutation.py)
+    tests                chaîne   AGENTIK_MUTATION_TESTS      backend, facultatif : repli
+                                  quand le changement n'a aucun test et que `--tests`
+                                  n'est pas passé (voir gate_mutation.py)
     also_copy            liste    AGENTIK_MUTATION_ALSO_COPY
     timeout              nombre   AGENTIK_MUTATION_TIMEOUT   s, défaut 1800
   [commands]             chaînes  <nom> → AGENTIK_<NOM>_CMD ; noms : radon, jscpd,
