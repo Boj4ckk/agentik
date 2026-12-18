@@ -134,8 +134,14 @@ cd "$WT" && $PY ~/.claude/agentik/gates/run.py --author all
 Les tests sont collectés, ils échouent (ou sont verts s'il s'agit de
 caractérisation, déclarée dans le fichier), et tu lis la raison de l'échec : la
 gate ne juge pas si c'est la bonne. Chaque critère a son test dans le tableau qu'il
-te rend. Un critère sans test est soit renvoyé à `qa-author`, soit, s'il l'a classé
-« à vérifier en fonctionnel », confié explicitement à l'évaluateur.
+te rend. Un critère sans test est renvoyé à `qa-author`, sauf s'il ne peut pas
+tourner sans navigateur (parcours sur plusieurs écrans, rendu visuel, vrai service
+tiers) : celui-là, classé « à vérifier en fonctionnel », est confié explicitement à
+l'évaluateur. Ce qu'un écran affiche se teste par un test de composant, même si la
+page est lourde à monter : ne propose pas toi-même cette échappatoire dans ton
+message, et n'accepte pas qu'elle serve à éviter un montage coûteux. Sans ce test,
+le code que le dev ajoutera dans la page ne sera couvert par rien et ses contrôles
+le retiendront.
 
 Avant de commiter, relis le diff des tests EXISTANTS (`git status --short`, puis
 `git diff HEAD` sur tout fichier de test qui n'est pas nouveau) : `qa-author` peut
