@@ -264,6 +264,10 @@ le changement touche du code partagé ou plusieurs écrans, passe par une fiche 
    commit de base (`git merge-base HEAD <branche principale>`), le chemin où écrire
    la fiche (`$TMP/fiche.md`), les URLs de l'emplacement (§2), le compte de test, la
    session du navigateur, la carte de l'interface et le test d'amorce s'ils existent.
+   Une carte de l'interface ne se transmet que si elle décrit l'outil et
+   l'environnement de l'agent : écrite pour un autre outil de navigation ou pour
+   une autre cible (préproduction, par exemple), elle l'induirait en erreur. Dans
+   le doute, ne la transmets pas et donne toi-même les quelques repères utiles.
    La fiche est un fichier, gelé dès qu'il rend la main ; sa réponse garde ce qui
    nomme le code (symboles, ancrages, étape 0).
 2. **L'exécuter.** Lance `evaluateur` avec le chemin de la fiche, jamais une copie
